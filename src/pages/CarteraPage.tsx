@@ -21,6 +21,7 @@ import {
   readBooks,
   readSetup,
   registerMovement,
+  saveHidden,
   saveLinks,
   type Books,
   type Setup,
@@ -131,6 +132,17 @@ export function CarteraPage({ api }: { api: HostAPI }) {
     }
   }
 
+  async function hide(hidden: string[]) {
+    if (!setup) return;
+    setProblem(undefined);
+    setSetup({ ...setup, hidden });
+    try {
+      await saveHidden(api, hidden);
+    } catch (error) {
+      setProblem({ title: "No se ha podido guardar la lista", detail: errorText(error) });
+    }
+  }
+
   /** Oldest first, and stops at the first failure: the later ones build on it. */
   async function register() {
     if (!canRegister) return;
@@ -156,6 +168,7 @@ export function CarteraPage({ api }: { api: HostAPI }) {
   }
 
   const linked = setup !== undefined && Object.keys(setup.links).length > 0;
+  const shown = setup?.portfolios.filter(({ id }) => !setup.hidden.includes(id)) ?? [];
   const newest = [...pending].reverse();
   const custody = newest.filter(({ kind }) => kind === "custody");
   const trades = newest.filter(({ kind }) => kind !== "custody");
@@ -275,22 +288,47 @@ export function CarteraPage({ api }: { api: HostAPI }) {
             </CardDescription>
           </CardHeader>
           <CardContent className="divide-y">
-            {setup.portfolios.map(({ id, name }) => (
+            {shown.map(({ id, name }) => (
               <div key={id} className="flex items-center justify-between gap-4 py-3">
                 <span className="text-sm font-medium">{name}</span>
-                <Choose
-                  label="Cuenta"
-                  disabled={busy}
-                  value={setup.links[id] ?? ""}
-                  options={[
-                    ["", "Sin cuenta"],
-                    ...setup.banks.map((bank): [string, string] => [bank.id, bank.name]),
-                  ]}
-                  onChange={(bankId) => void link(id, bankId)}
-                />
+                <div className="flex items-center gap-2">
+                  {setup.links[id] ? null : (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={busy}
+                      aria-label={`Ocultar ${name}`}
+                      onClick={() => void hide([...setup.hidden, id])}
+                    >
+                      Ocultar
+                    </Button>
+                  )}
+                  <Choose
+                    label="Cuenta"
+                    disabled={busy}
+                    value={setup.links[id] ?? ""}
+                    options={[
+                      ["", "Sin cuenta"],
+                      ...setup.banks.map((bank): [string, string] => [bank.id, bank.name]),
+                    ]}
+                    onChange={(bankId) => void link(id, bankId)}
+                  />
+                </div>
               </div>
             ))}
           </CardContent>
+          {setup.hidden.length > 0 ? (
+            <CardFooter className="flex items-center justify-between gap-4 border-t pt-4">
+              <p className="text-sm text-muted-foreground">
+                {setup.hidden.length === 1
+                  ? "Hay 1 cartera oculta."
+                  : `Hay ${setup.hidden.length} carteras ocultas.`}
+              </p>
+              <Button variant="outline" size="sm" disabled={busy} onClick={() => void hide([])}>
+                Mostrar
+              </Button>
+            </CardFooter>
+          ) : null}
         </Card>
       ) : null}
     </div>

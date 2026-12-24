@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.1] - 2026-12-24
+
+- «Ocultar» quita de la lista las carteras sin cuenta, como las de Letras o el plan de pensiones, y
+  «Mostrar» las devuelve.
+- Icono nuevo en el menú: el anterior se confundía con el del Panel de Wealthfolio.
+
 ## [0.3.0] - 2026-12-24
 
 - Cada cartera se vincula una vez con su cuenta del banco, y ya no hay que elegir la cartera en cada

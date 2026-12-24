@@ -37,18 +37,26 @@ async function searchAll(
   }
 }
 
+const HIDDEN_KEY = "hidden";
+
+export const saveHidden = (host: PortfolioHost, hidden: string[]): Promise<void> =>
+  host.storage.set(HIDDEN_KEY, JSON.stringify(hidden));
+
 export interface Setup {
   portfolios: Account[];
   /** The accounts a portfolio can be linked to. */
   banks: Account[];
   links: Links;
+  /** Portfolios without account the user does not want to see in the list. */
+  hidden: string[];
 }
 
 /** Links to accounts that are no longer there are left out. */
 export async function readSetup(host: PortfolioHost): Promise<Setup> {
-  const [accounts, saved] = await Promise.all([
+  const [accounts, saved, savedHidden] = await Promise.all([
     host.accounts.getAll(),
     host.storage.get(LINKS_KEY),
+    host.storage.get(HIDDEN_KEY),
   ]);
   const portfolios = findPortfolios(accounts);
   const banks = accounts.filter(
@@ -58,7 +66,12 @@ export async function readSetup(host: PortfolioHost): Promise<Setup> {
     ([portfolio, bank]) =>
       portfolios.some(({ id }) => id === portfolio) && banks.some(({ id }) => id === bank),
   );
-  return { portfolios, banks, links: Object.fromEntries(links) };
+  const linked = Object.fromEntries(links);
+  // One with an account is always shown: its movements are being read.
+  const hidden = (JSON.parse(savedHidden ?? "[]") as string[]).filter(
+    (hiddenId) => !linked[hiddenId] && portfolios.some(({ id }) => id === hiddenId),
+  );
+  return { portfolios, banks, links: linked, hidden };
 }
 
 export interface Books {

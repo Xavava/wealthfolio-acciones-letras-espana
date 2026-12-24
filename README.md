@@ -31,7 +31,8 @@ Los textos de cada banco están en `src/lib/banks.ts`.
 
 La primera vez, elige en **Carteras y cuentas** en qué cuenta cobra y paga cada cartera. El add-on solo
 mira esas cuentas, y lleva sus movimientos a su cartera. Se puede cambiar cuando quieras; antes,
-registra lo que quede pendiente en la cuenta anterior.
+registra lo que quede pendiente en la cuenta anterior. Las que no sean de acciones, déjalas sin cuenta;
+**Ocultar** las quita de la lista.
 
 Varias carteras pueden compartir una cuenta. Entonces decide el texto del banco: un pago de Uptevia va a
 la cartera «Uptevia», y un movimiento de valores de BBVA, a la que lleva «BBVA» en el nombre.

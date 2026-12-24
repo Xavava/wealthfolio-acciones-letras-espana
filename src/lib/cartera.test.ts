@@ -12,7 +12,7 @@ import {
 } from "../test/fakeHost";
 import { classify, type Kind } from "./banks";
 import { describe as sentence } from "./describe";
-import { readBooks, readSetup, registerMovement, saveLinks } from "./host";
+import { readBooks, readSetup, registerMovement, saveHidden, saveLinks } from "./host";
 import {
   buildMovements,
   findAsset,
@@ -468,6 +468,15 @@ group("varias carteras", () => {
     const setup = await readSetup(new FakeHost([], ALL, links));
     expect(setup.links).toEqual({ [PORTFOLIO.id]: BANK.id });
     expect(setup.banks).toEqual([BANK, OTHER]);
+  });
+
+  it("oculta solo carteras sin cuenta, y vuelven a salir al vincularlas", async () => {
+    const host = new FakeHost([], ALL, { [PORTFOLIO.id]: BANK.id });
+    expect((await readSetup(host)).hidden).toEqual([]);
+    await saveHidden(host, [PORTFOLIO.id, OLD.id, "borrada"]);
+    expect((await readSetup(host)).hidden).toEqual([OLD.id]);
+    await saveLinks(host, { [OLD.id]: OTHER.id });
+    expect((await readSetup(host)).hidden).toEqual([PORTFOLIO.id]);
   });
 
   it("no adivina si dos carteras de la cuenta encajan, y no necesita el nombre si hay una", async () => {
