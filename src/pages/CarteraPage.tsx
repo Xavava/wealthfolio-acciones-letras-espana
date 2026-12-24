@@ -14,7 +14,7 @@ import {
   useAmountFormatting,
 } from "@wealthfolio/ui";
 import { ChevronDown, ChevronUp } from "lucide-react";
-import { LetrasNotice, LetrasSummary } from "../letras/LetrasParts";
+import { LetrasNotice } from "../letras/LetrasNotice";
 import { LetrasRow } from "../letras/LetrasRow";
 import {
   readBankActivities,
@@ -405,8 +405,6 @@ export function CarteraPage({ api }: { api: HostAPI }) {
           ) : null}
         </Card>
       ) : null}
-
-      {letras ? <LetrasSummary setup={letras} money={money} /> : null}
 
       {setup && letras && letras.options.length > 0 ? (
         <Card>

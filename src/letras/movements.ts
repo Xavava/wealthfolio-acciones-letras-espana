@@ -301,36 +301,6 @@ export function findOversold(
   return oversold;
 }
 
-export interface Totals {
-  /** Face value of the Letras bought and given back so far. */
-  bought: Cents;
-  returned: Cents;
-  interest: Cents;
-  fees: Cents;
-  /** Year of the oldest one. */
-  since?: number;
-}
-
-/** What the Letras account adds up to. Its amounts are already net of the commission. */
-export function summarize(letrasActivities: ActivityDetails[]): Totals {
-  const totals: Totals = { bought: 0, returned: 0, interest: 0, fees: 0 };
-  for (const activity of letrasActivities) {
-    const fee = toCents(activity.fee);
-    if (activity.activityType === "INTEREST") {
-      totals.interest += toCents(activity.amount) + fee;
-    } else if (isLetrasTrade(activity)) {
-      totals[activity.activityType === "BUY" ? "bought" : "returned"] += nominalOfTrade(activity);
-    } else {
-      continue;
-    }
-    totals.fees += fee;
-  }
-  if (letrasActivities.length > 0) {
-    totals.since = new Date(Math.min(...letrasActivities.map(time))).getFullYear();
-  }
-  return totals;
-}
-
 export type LetrasAccount =
   | { status: "ready"; account: Account }
   | { status: "missing" }

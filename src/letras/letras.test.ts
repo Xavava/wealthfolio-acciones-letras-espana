@@ -28,7 +28,6 @@ import {
   findOversold,
   isValidNominal,
   suggestNominal,
-  summarize,
   type Movement,
 } from "./movements";
 
@@ -337,26 +336,6 @@ describe("findOversold", () => {
     const movements = await load(host);
     expect(findOversold(movements, letras, new Set(["vencimiento"]), own).size).toBe(0);
     expect(findOversold(movements, letras, new Set(["vencimiento"]), () => 600000).size).toBe(1);
-  });
-});
-
-describe("summarize", () => {
-  it("adds up only what the Letras account has", async () => {
-    const host = letrasHost(ALL);
-    expect(summarize(await readLetrasActivities(host, LETRAS))).toEqual({
-      bought: 0,
-      returned: 0,
-      interest: 0,
-      fees: 0,
-    });
-    await registerAll(host);
-    expect(summarize(await readLetrasActivities(host, LETRAS))).toEqual({
-      bought: 500000,
-      returned: 500000,
-      interest: 2475 + 3107 + 90,
-      fees: 750 + 90,
-      since: 2025,
-    });
   });
 });
 
