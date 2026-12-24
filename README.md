@@ -27,15 +27,6 @@ registrarlas o de usarlas en la Renta.
 3. En Wealthfolio, ve a **Ajustes → Complementos**, pulsa **Instalar desde archivo** y elige el zip.
 4. Ábrelo y elige tus cuentas en «Carteras y cuentas».
 
-### Si vienes de «Letras del Tesoro»
-
-Sustituye al add-on [Letras del Tesoro](https://github.com/Xavava/wealthfolio-letras-tesoro-espana), que ya no se actualiza.
-Instala este, ábrelo, comprueba que en «Carteras y cuentas» sale tu cuenta de las Letras y quita el
-antiguo. Lo ya registrado se reconoce y no se repite.
-
-No trae el contador de Letras ni «Corregir» las comisiones. Si registraste algo con una versión anterior
-a la 0.3.0 y el antiguo te ofrece corregirlo, hazlo antes de quitarlo.
-
 ## Qué hace
 
 Al pulsar **Buscar** lee los movimientos del banco y enseña los de acciones y Letras que todavía no
@@ -85,9 +76,8 @@ La lista es un desplegable: sale abierta solo si falta elegir alguna cuenta.
 ## Letras del Tesoro
 
 En **Carteras y cuentas** se elige dónde se guardan. La primera vez se propone sola la cuenta que ya las
-tiene, también si las registró el add-on separado «Letras del Tesoro», y se recuerda aunque le cambies el
-nombre. Esa cuenta deja de salir como cartera de acciones. Si ya hay Letras registradas en otra, avisa y no
-deja registrar para no repetirlas.
+tiene, y se recuerda aunque le cambies el nombre. Esa cuenta deja de salir como cartera de acciones. Si
+ya hay Letras registradas en otra, avisa y no deja registrar para no repetirlas.
 
 Todas van al activo `LETRAS`: 1 título es 1 Letra, a su valor nominal de 1.000 €. Si un ingreso está cerca
 de un múltiplo de 1.000 € se toma como devolución, y si no, todo son intereses; se puede corregir. La
