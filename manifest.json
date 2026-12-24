@@ -1,0 +1,55 @@
+{
+  "id": "cartera-valores",
+  "name": "Acciones BBVA",
+  "version": "0.1.0",
+  "description": "Lleva a tu cartera los dividendos, compras y ventas de acciones que pasan por tu cuenta de BBVA",
+  "author": "Abel Marin",
+  "main": "dist/addon.js",
+  "sdkVersion": "3.14.0",
+  "minWealthfolioVersion": "3.14.0",
+  "enabled": true,
+  "contributes": {
+    "routes": [
+      {
+        "id": "cartera-valores"
+      }
+    ],
+    "links": {
+      "sidebar": [
+        {
+          "id": "cartera-valores",
+          "route": "cartera-valores",
+          "label": "Acciones BBVA",
+          "icon": "chart-line-up",
+          "order": 115
+        }
+      ]
+    }
+  },
+  "hostDependencies": {
+    "@tanstack/react-query": "^5.90.0",
+    "@wealthfolio/addon-sdk": "^3.13.1",
+    "@wealthfolio/ui": "^3.13.1",
+    "date-fns": "^4.1.0",
+    "lucide-react": "^1.70.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "permissions": [
+    {
+      "category": "accounts",
+      "functions": ["getAll"],
+      "purpose": "Encontrar la cartera de valores de BBVA"
+    },
+    {
+      "category": "activities",
+      "functions": ["search", "create", "update", "linkTransfer"],
+      "purpose": "Buscar los dividendos, compras y ventas de acciones del banco, crear la operación en la cartera y convertir en traspaso vinculado el movimiento del banco"
+    }
+  ],
+  "network": {
+    "allowedHosts": []
+  },
+  "keywords": ["wealthfolio", "addon", "acciones", "dividendos", "bbva"],
+  "license": "MIT"
+}
