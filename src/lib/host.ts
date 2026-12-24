@@ -1,13 +1,13 @@
 import type { Account, ActivityDetails, HostAPI } from "@wealthfolio/addon-sdk";
 import {
-  BANK_KEYWORD,
-  BANK_TYPES,
   MARKER,
   buildLegs,
+  findPortfolios,
   fromCents,
   type Draft,
   type Movement,
 } from "./movements";
+import { BANK_TYPES, KEYWORDS, isOutflow } from "./banks";
 
 /** The only five functions of Wealthfolio this add-on uses. */
 export interface PortfolioHost {
@@ -30,13 +30,31 @@ async function searchAll(
   }
 }
 
-/** The bank's movements of shares, in any account. */
-export function readBankActivities(host: PortfolioHost): Promise<ActivityDetails[]> {
-  return searchAll(host, { activityTypes: BANK_TYPES }, BANK_KEYWORD);
+export interface Books {
+  portfolios: Account[];
+  /** Everything in the portfolios. */
+  activities: ActivityDetails[];
+  /** The bank movements that may be of shares; undefined if they were not asked for. */
+  bank?: ActivityDetails[];
 }
 
-export function readPortfolio(host: PortfolioHost, account: Account): Promise<ActivityDetails[]> {
-  return searchAll(host, { accountIds: [account.id] }, "");
+export async function readBooks(host: PortfolioHost, withMovements: boolean): Promise<Books> {
+  const accounts = await host.accounts.getAll();
+  const portfolios = findPortfolios(accounts);
+  const banks = accounts.filter(({ accountType }) => accountType !== "SECURITIES");
+  if (!withMovements || portfolios.length === 0) return { portfolios, activities: [] };
+  // With no accounts, Wealthfolio would search in all of them.
+  if (banks.length === 0) return { portfolios, activities: [], bank: [] };
+
+  const ids = (list: Account[]) => list.map(({ id }) => id);
+  const filters = { activityTypes: BANK_TYPES, accountIds: ids(banks) };
+  const keywords = [...KEYWORDS, ...portfolios.map(({ name }) => name)];
+  const [activities, ...found] = await Promise.all([
+    searchAll(host, { accountIds: ids(portfolios) }, ""),
+    ...keywords.map((keyword) => searchAll(host, filters, keyword)),
+  ]);
+  const bank = new Map(found.flat().map((activity) => [activity.id, activity]));
+  return { portfolios, activities, bank: [...bank.values()] };
 }
 
 /**
@@ -49,22 +67,22 @@ export async function registerMovement(
   host: PortfolioHost,
   movement: Movement,
   draft: Draft,
-  account: Account,
 ): Promise<void> {
-  const { activity, asset } = movement;
-  if (!asset || draft.problem) throw new Error("Faltan datos de este movimiento");
+  const { activity, asset, portfolio } = movement;
+  if ((!asset && movement.kind !== "custody") || !portfolio || draft.problem)
+    throw new Error("Faltan datos de este movimiento");
   const activityDate = new Date(activity.date).toISOString();
   let transferId = movement.saved.transfer?.id;
 
   for (const leg of buildLegs(movement, draft)) {
     if (movement.saved[leg.role]) continue;
     const created = await host.activities.create({
-      accountId: account.id,
+      accountId: portfolio.id,
       activityType: leg.activityType,
       activityDate,
       currency: "EUR",
       amount: fromCents(leg.amount),
-      ...(leg.role === "trade"
+      ...(leg.role === "trade" && asset
         ? {
             // Only the id: with it, Wealthfolio can never create a new asset by mistake.
             asset: { id: asset.id },
@@ -84,7 +102,7 @@ export async function registerMovement(
   }
   if (!transferId) throw new Error("Wealthfolio no ha devuelto la transferencia creada");
 
-  const transferType = movement.kind === "purchase" ? "TRANSFER_OUT" : "TRANSFER_IN";
+  const transferType = isOutflow(movement.kind) ? "TRANSFER_OUT" : "TRANSFER_IN";
   if (activity.activityType !== transferType) {
     // Everything left out stays as it is: amount, the bank's reference, metadata.
     await host.activities.update({

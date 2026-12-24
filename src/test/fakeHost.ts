@@ -25,6 +25,8 @@ export function account(id: string, name: string, accountType: string, extra = {
 
 export const PORTFOLIO = account("cartera", "Cartera BBVA", "SECURITIES");
 export const BANK = account("banco", "Cuenta corriente", "CASH");
+export const UPTEVIA = account("uptevia", "Uptevia", "SECURITIES");
+export const OLD = account("antigua", "Cartera ABANCA", "SECURITIES", { isActive: false });
 
 export const ASSETS = {
   bbva: {
@@ -33,6 +35,7 @@ export const ASSETS = {
     assetName: "Banco Bilbao Vizcaya Argentaria, S.A.",
   },
   endesa: { assetId: "a-ele", assetSymbol: "ELE", assetName: "Endesa, S.A." },
+  axa: { assetId: "a-cs", assetSymbol: "CS", assetName: "AXA SA" },
   telefonica: { assetId: "a-tef", assetSymbol: "TEF", assetName: "Telefónica, S.A." },
 };
 
@@ -133,6 +136,8 @@ export class FakeHost implements PortfolioHost {
       const target = this.accountList.find(({ id }) => id === input.accountId);
       if (!target) throw new Error("Account not found");
 
+      if (input.activityType === "FEE" && (input.asset || input.fee || input.tax))
+        throw new Error("A commission of its own is only an amount");
       const isTrade = ["BUY", "SELL", "DIVIDEND"].includes(input.activityType);
       const known = this.stored.find(({ assetId }) => assetId && assetId === input.asset?.id);
       if (isTrade && !known)
@@ -229,13 +234,13 @@ export class FakeHost implements PortfolioHost {
   };
 
   /** Cash of the portfolio after each activity, in cents, in Wealthfolio's order. */
-  cashSteps(): number[] {
+  cashSteps(portfolio = PORTFOLIO): number[] {
     let cash = 0;
     return this.stored
-      .filter(({ accountId, amount }) => accountId === PORTFOLIO.id && amount !== null)
+      .filter(({ accountId, amount }) => accountId === portfolio.id && amount !== null)
       .sort((a, b) => a.date.localeCompare(b.date) || a.order - b.order)
       .map(({ activityType, amount }) => {
-        cash += (["BUY", "TRANSFER_OUT"].includes(activityType) ? -1 : 1) * cents(amount);
+        cash += (["BUY", "FEE", "TRANSFER_OUT"].includes(activityType) ? -1 : 1) * cents(amount);
         return cash;
       });
   }

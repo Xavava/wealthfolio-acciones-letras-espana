@@ -1,62 +1,49 @@
 import type { Account, ActivityDetails } from "@wealthfolio/addon-sdk";
+import { classify, isOutflow, plainName, type Found, type Kind } from "./banks";
+import { parseNumber, parseShares } from "./numbers";
 import {
   decimalsOf,
-  dividendFeeOf,
   purchaseTaxOf,
   solveDividend,
   solvePurchase,
-  tradeFeeOf,
   valueOf,
   vatOf,
-  withholdingOf,
   type Cents,
 } from "./tariff";
 
 export type { Cents };
 
-/** What every movement of shares has in the bank's text. */
-export const BANK_KEYWORD = "VALORES - ";
-
 /** The bank movement each leg belongs to, saved in the leg's own metadata. */
 export const MARKER = "carteraValores";
-
-export type Kind = "dividend" | "purchase" | "sale";
 
 /** The activities created in the portfolio for one bank movement. */
 export type LegRole = "transfer" | "trade";
 
-/** A share the portfolio already has or had. */
+/** A share some portfolio already has or had. */
 export interface Asset {
   id: string;
   symbol: string;
   name: string;
 }
 
-export interface Movement {
+export interface Movement extends Found {
   id: string;
-  kind: Kind;
   activity: ActivityDetails;
   amount: Cents;
-  /** The company as the bank writes it: "BANCO DE SABADELL". */
-  company: string;
-  /** Undefined when the portfolio has never had that company. */
+  /** Undefined when no portfolio has ever had that company. */
   asset?: Asset;
-  /** BBVA has its own tariff for its own shares. */
-  ownShares: boolean;
+  /** Where it goes; undefined when the user has to choose. */
+  portfolio?: Account;
   /** Text added to tell apart identical movements on the same day ("", " (2)"…). */
   suffix: string;
   status: "pending" | "partial" | "done";
   /** Already a transfer, but not linked to anything. */
   unlinkedTransfer: boolean;
-  /** The portfolio already has the same operation, entered by hand. */
+  /** Some portfolio already has the same operation, entered by hand. */
   alreadyThere: boolean;
   /** Legs already saved, by role. */
   saved: Partial<Record<LegRole, ActivityDetails>>;
 }
-
-const OUT_TYPES = ["WITHDRAWAL", "TRANSFER_OUT"];
-const IN_TYPES = ["DEPOSIT", "TRANSFER_IN"];
-export const BANK_TYPES = [...OUT_TYPES, ...IN_TYPES];
 
 const DAY = 24 * 60 * 60 * 1000;
 /** A hand-made entry may have another day than the bank's movement. */
@@ -74,51 +61,25 @@ export const fromCents = (cents: Cents): string => String(cents / 100);
 
 const time = (activity: ActivityDetails) => new Date(activity.date).getTime();
 
-/**
- * Tells what a bank movement is, and of which company, from the bank's text:
- * "VALORES - ABONO DE DIVIDENDOS // DIVIDENDOS RECIBIDOS // 12345678-A.ENDESA".
- * The half-yearly custody fee also starts with "VALORES", and is left alone.
- */
-export function classify(
-  activityType: string,
-  bankText: string | null | undefined,
-): { kind: Kind; company: string } | undefined {
-  const text = bankText ?? "";
-  const company = /\d-[A-Z]\.\s*([^/|·]*[^/|·\s])\s*$/i.exec(text)?.[1];
-  if (!company) return undefined;
-  if (OUT_TYPES.includes(activityType)) {
-    return /VALORES - CARGO POR COMPRA DE T/i.test(text)
-      ? { kind: "purchase", company }
-      : undefined;
-  }
-  if (!IN_TYPES.includes(activityType)) return undefined;
-  if (/VALORES - ABONO DE DIVIDENDO/i.test(text)) return { kind: "dividend", company };
-  if (/VALORES - ABONO POR VENTA DE T/i.test(text)) return { kind: "sale", company };
-  return undefined;
-}
+const only = <T>(matches: T[]): T | undefined => (matches.length === 1 ? matches[0] : undefined);
 
-/** "Telefónica, S.A." → "TELEFONICA". */
-function plainName(name: string): string {
-  return name
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toUpperCase()
-    .replace(/[,\s]+S\.?\s?A\.?$/, "")
-    .replace(/[^A-Z0-9]+/g, " ")
-    .trim();
-}
+/** Banks cut long names short, but not to less than this. */
+const CUT_NAME = 8;
 
-/** The portfolio's share the bank's name stands for; undefined if none, or more than one, fits. */
+/** The share the bank's name stands for; undefined if none, or more than one, fits. */
 export function findAsset(company: string, assets: Asset[]): Asset | undefined {
   const wanted = plainName(company);
-  const only = (matches: Asset[]) => (matches.length === 1 ? matches[0] : undefined);
   return (
     only(assets.filter(({ name, symbol }) => [plainName(name), symbol].includes(wanted))) ??
-    only(assets.filter(({ name }) => plainName(name).startsWith(`${wanted} `)))
+    only(
+      assets.filter(({ name }) =>
+        plainName(name).startsWith(wanted.length >= CUT_NAME ? wanted : `${wanted} `),
+      ),
+    )
   );
 }
 
-/** The shares that appear in the portfolio's activities. */
+/** The shares that appear in the portfolios' activities. */
 export function assetsOf(portfolio: ActivityDetails[]): Asset[] {
   const assets = new Map<string, Asset>();
   for (const { assetId, assetSymbol, assetName } of portfolio) {
@@ -152,57 +113,146 @@ function isLinked(activity: ActivityDetails): boolean {
   return activity.activityType.startsWith("TRANSFER_") && flow?.is_external === false;
 }
 
-const TRADE_TYPE = { dividend: "DIVIDEND", purchase: "BUY", sale: "SELL" } as const;
+const TRADE_TYPE = { dividend: "DIVIDEND", purchase: "BUY", sale: "SELL", custody: "FEE" } as const;
+const KINDS = Object.keys(TRADE_TYPE) as Kind[];
+
+/** The accounts operations can go to: securities, in euros, tracked by transactions. */
+export function findPortfolios(accounts: Account[]): Account[] {
+  return accounts.filter(
+    (account) =>
+      !account.isArchived &&
+      account.accountType === "SECURITIES" &&
+      account.currency === "EUR" &&
+      account.trackingMode === "TRANSACTIONS",
+  );
+}
+
+const SHARE_SIGN: Record<string, number> = { BUY: 1, TRANSFER_IN: 1, SELL: -1, TRANSFER_OUT: -1 };
+/** Dividends paid in shares. */
+const SHARE_DIVIDENDS = ["DIVIDEND_IN_KIND", "DRIP"];
+
+interface ShareEvent {
+  accountId: string;
+  assetId: string;
+  at: number;
+  change: number;
+  ratio: number;
+}
+
+function shareEvents(activities: ActivityDetails[]): ShareEvent[] {
+  return activities.flatMap((activity) => {
+    const { activityType, accountId, assetId } = activity;
+    const sign = SHARE_DIVIDENDS.includes(activity.subtype ?? "") ? 1 : SHARE_SIGN[activityType];
+    if (!assetId || (!sign && activityType !== "SPLIT")) return [];
+    const change = (sign ?? 0) * Number(activity.quantity ?? 0);
+    const ratio = activityType === "SPLIT" ? Number(activity.amount ?? 1) : 1;
+    return [{ accountId, assetId, at: time(activity), change, ratio }];
+  });
+}
+
+/** What happened to a share in a portfolio until a moment, oldest first. */
+const eventsUntil = (events: ShareEvent[], accountId: string, assetId: string, at: number) =>
+  events
+    .filter((one) => one.accountId === accountId && one.assetId === assetId && one.at <= at)
+    .sort((a, b) => a.at - b.at);
+
+const sharesAfter = (events: ShareEvent[]) =>
+  events.reduce((sum, { change, ratio }) => sum * ratio + change, 0);
+
+/** What the user chose for a movement instead of the proposal. */
+export interface Choice {
+  portfolioId?: string;
+  kind?: Kind;
+}
 
 /**
- * The bank movements of shares, oldest first, with what the portfolio already has
- * for each one. A linked movement is done, whoever linked it.
+ * The bank movements of shares, oldest first, with what the portfolios already
+ * have for each one. A linked movement is done, whoever linked it.
  */
 export function buildMovements(
   bankActivities: ActivityDetails[],
-  portfolio: ActivityDetails[],
+  portfolios: Account[],
+  activities: ActivityDetails[],
+  choices: Readonly<Record<string, Choice>> = {},
 ): Movement[] {
   const legs = new Map<string, Movement["saved"]>();
   const byHand: ActivityDetails[] = [];
-  for (const activity of portfolio) {
+  for (const activity of activities) {
     const marker = readMarker(activity);
     if (marker)
       legs.set(marker.movement, { ...legs.get(marker.movement), [marker.role]: activity });
     else byHand.push(activity);
   }
 
-  const own = new Set(portfolio.map(({ id }) => id));
-  const assets = assetsOf(portfolio);
+  const assets = assetsOf(activities);
+  const events = shareEvents(activities);
+  const names = portfolios.map(({ name }) => name);
+
+  /** Where these shares are kept, when there is only one answer. */
+  function propose({ kind, bank, payer }: Found, asset: Asset | undefined, at: number) {
+    if (payer) return only(portfolios.filter(({ name }) => name === bank));
+    const named = portfolios.filter(({ name }) =>
+      ` ${plainName(name)} `.includes(` ${plainName(bank)} `),
+    );
+    const holding = portfolios.filter(({ id, isActive }) => {
+      const before = eventsUntil(events, id, asset?.id ?? "", at);
+      // A purchase may go where the share was before, if the account is still in use.
+      return kind === "purchase" ? isActive && before.length > 0 : sharesAfter(before) > 0;
+    });
+    const both = only(named.filter((account) => holding.includes(account)));
+    return kind === "purchase"
+      ? (only(named) ?? both ?? (named.length === 0 ? only(holding) : undefined))
+      : (both ?? only(holding) ?? only(named));
+  }
+
   const repeated = new Map<string, number>();
   const movements: Movement[] = [];
   const sorted = [...bankActivities].sort((a, b) => time(a) - time(b) || a.id.localeCompare(b.id));
   for (const activity of sorted) {
     // The bank's text is in the description since Wealthfolio 3.14.0; before, in the note.
-    const found =
-      classify(activity.activityType, activity.description) ??
-      classify(activity.activityType, activity.comment);
+    const read =
+      classify(activity.activityType, activity.description, names) ??
+      classify(activity.activityType, activity.comment, names);
     const amount = toCents(activity.amount);
-    if (!found || own.has(activity.id) || amount === 0 || activity.currency !== "EUR") continue;
+    if (!read || amount === 0 || activity.currency !== "EUR") continue;
 
+    const saved = legs.get(activity.id) ?? {};
+    const savedKind = KINDS.find((kind) => TRADE_TYPE[kind] === saved.trade?.activityType);
+    const choice = choices[activity.id] ?? {};
+    const found = {
+      ...read,
+      kind: savedKind ?? (read.payer ? choice.kind : undefined) ?? read.kind,
+    };
     const { kind, company } = found;
+    const at = time(activity);
     // Wealthfolio refuses two equal activities on the same UTC day, whatever their time.
-    const key = [new Date(activity.date).toISOString().slice(0, 10), kind, company, amount].join();
+    const key = [new Date(at).toISOString().slice(0, 10), kind, company, amount].join();
     const position = (repeated.get(key) ?? 0) + 1;
     repeated.set(key, position);
 
-    const asset = findAsset(company, assets);
-    const saved = legs.get(activity.id) ?? {};
+    // What is half done stays in the portfolio where it began.
+    const portfolioId = (saved.trade ?? saved.transfer)?.accountId ?? choice.portfolioId;
+    let asset = read.payer || kind === "custody" ? undefined : findAsset(company, assets);
+    const portfolio = portfolioId
+      ? portfolios.find(({ id }) => id === portfolioId)
+      : propose(found, asset, at);
+    if (read.payer && portfolio) {
+      const kept = assets.filter(
+        ({ id }) => sharesAfter(eventsUntil(events, portfolio.id, id, at)) > 0,
+      );
+      asset = assets.find(({ id }) => id === saved.trade?.assetId) ?? only(kept);
+    }
+
     const started = saved.transfer !== undefined || saved.trade !== undefined;
     const complete = !started || (saved.transfer !== undefined && saved.trade !== undefined);
     const linked = isLinked(activity);
     movements.push({
+      ...found,
       id: activity.id,
-      kind,
       activity,
       amount,
-      company,
       asset,
-      ownShares: plainName(company) === "BBVA",
+      portfolio,
       suffix: position > 1 ? ` (${position})` : "",
       status: linked && complete ? "done" : started ? "partial" : "pending",
       unlinkedTransfer: !started && !linked && activity.activityType.startsWith("TRANSFER_"),
@@ -210,16 +260,23 @@ export function buildMovements(
         !started &&
         byHand.some(
           (other) =>
-            asset !== undefined &&
-            other.assetId === asset.id &&
+            (kind === "custody" || (asset !== undefined && other.assetId === asset.id)) &&
             other.activityType === TRADE_TYPE[kind] &&
             toCents(other.amount) === amount &&
-            Math.abs(time(other) - time(activity)) <= SAME_OPERATION,
+            Math.abs(time(other) - at) <= SAME_OPERATION,
         ),
       saved,
     });
   }
   return movements;
+}
+
+/** Whether it can be ticked from the start: known by its text and with nothing to type. */
+export function isReady(movement: Movement): boolean {
+  if (movement.status !== "pending") return movement.status === "partial";
+  const { kind, asset, portfolio, payer, unlinkedTransfer, alreadyThere } = movement;
+  const complete = kind === "dividend" || (movement.shares && movement.price);
+  return Boolean(complete && asset && portfolio && !payer && !unlinkedTransfer && !alreadyThere);
 }
 
 /** What the user typed for a movement; what is missing is proposed. */
@@ -229,7 +286,7 @@ export interface Typed {
   tax?: string;
 }
 
-export type Problem = "asset" | "shares" | "price" | "tax" | "fee" | "held";
+export type Problem = "asset" | "portfolio" | "shares" | "price" | "tax" | "fee" | "held";
 export type Doubt = "fee" | "decimals" | "recent";
 
 /** A movement's figures, ready to save when there is no problem. */
@@ -255,18 +312,6 @@ export interface Draft {
 const plain = (value: number, decimals: number) =>
   Number.isFinite(value) ? String(Number(value.toFixed(decimals))) : "";
 
-/** Reads "3,576" and "3.576" alike. Empty or not a number: NaN. */
-export function parseNumber(text: string): number {
-  const clean = text.trim().replace(",", ".");
-  return clean === "" ? Number.NaN : Number(clean);
-}
-
-/** Shares are whole, so in "2.500" the dot can only separate thousands. */
-export function parseShares(text: string): number {
-  const clean = text.trim();
-  return parseNumber(/^\d{1,3}(\.\d{3})+$/.test(clean) ? clean.replace(/\./g, "") : clean);
-}
-
 /**
  * The commission is never typed: it is what is left between the value of the
  * shares, the tax and the money that moved, so the figures always add up.
@@ -277,7 +322,24 @@ export function resolveDraft(
   held: number,
   tradedRecently: boolean,
 ): Draft {
-  const { kind, amount, ownShares } = movement;
+  const { kind, amount, tariff } = movement;
+  const at = time(movement.activity);
+  if (kind === "custody") {
+    const fields = { shares: "", price: "", tax: "" };
+    const problem = movement.portfolio ? undefined : ("portfolio" as const);
+    return {
+      fields,
+      shares: 0,
+      price: 0,
+      gross: 0,
+      tax: 0,
+      fee: amount,
+      vat: 0,
+      held,
+      problem,
+      doubts: [],
+    };
+  }
   const trade = movement.saved.trade;
   if (trade) {
     const shares = Number(trade.quantity);
@@ -288,20 +350,25 @@ export function resolveDraft(
     return { ...base, fee: toCents(trade.fee), tax: toCents(trade.tax) };
   }
 
-  const sharesText = typed.shares ?? (kind === "dividend" && held > 0 ? String(held) : "");
+  const knownShares = movement.shares ?? (kind === "dividend" && held > 0 ? held : undefined);
+  const sharesText = typed.shares ?? (knownShares === undefined ? "" : plain(knownShares, 6));
   const shares = parseShares(sharesText);
   const validShares = Number.isInteger(shares) && shares > 0;
 
-  let proposed: number | undefined;
-  if (validShares && kind === "dividend") proposed = solveDividend(amount, shares, ownShares);
-  if (validShares && kind === "purchase") proposed = solvePurchase(amount, shares, ownShares);
+  let proposed = movement.price;
+  if (validShares && kind === "dividend") proposed ??= solveDividend(amount, shares, tariff);
+  if (validShares && kind === "purchase") proposed ??= solvePurchase(amount, shares, tariff, at);
   const priceText = typed.price ?? plain(proposed ?? Number.NaN, 6);
   const price = parseNumber(priceText);
   const validPrice = price > 0;
 
   const gross = validShares && validPrice ? valueOf(shares, price) : 0;
   const usualTax =
-    kind === "dividend" ? withholdingOf(gross) : kind === "purchase" ? purchaseTaxOf(gross) : 0;
+    kind === "dividend"
+      ? tariff.withholdingOf(gross)
+      : kind === "purchase"
+        ? purchaseTaxOf(gross, at)
+        : 0;
   const taxText = typed.tax ?? (gross > 0 ? (usualTax / 100).toFixed(2) : "");
   const taxNumber = parseNumber(taxText);
   const tax = Math.round(taxNumber * 100);
@@ -312,6 +379,7 @@ export function resolveDraft(
 
   let problem: Problem | undefined;
   if (!movement.asset) problem = "asset";
+  else if (!movement.portfolio) problem = "portfolio";
   else if (!validShares) problem = "shares";
   else if (!validPrice) problem = "price";
   else if (!(taxNumber >= 0)) problem = "tax";
@@ -320,20 +388,22 @@ export function resolveDraft(
 
   const doubts: Doubt[] = [];
   if (!problem) {
-    const usualFee =
-      kind === "dividend"
-        ? dividendFeeOf(gross, ownShares)
-        : tradeFeeOf(gross, ownShares && kind === "purchase");
-    const usualRest = kind === "dividend" ? usualFee + vatOf(usualFee) : usualFee;
-    if (Math.abs(rest - usualRest) > 1) doubts.push("fee");
+    const usualFee = {
+      dividend: tariff.dividendFeeOf,
+      purchase: tariff.purchaseFeeOf,
+      sale: tariff.saleFeeOf,
+    }[kind]?.(gross);
+    if (usualFee !== undefined) {
+      const usualRest = kind === "dividend" ? usualFee + vatOf(usualFee) : usualFee;
+      if (Math.abs(rest - usualRest) > 1) doubts.push("fee");
+    }
     if (decimalsOf(price) > 4) doubts.push("decimals");
-    if (kind === "dividend" && tradedRecently && typed.shares === undefined) doubts.push("recent");
+    if (kind === "dividend" && tradedRecently && !movement.shares && typed.shares === undefined)
+      doubts.push("recent");
   }
   const fields = { shares: sharesText, price: priceText, tax: taxText };
   return { fields, shares, price, gross, tax, fee, vat, held, problem, doubts };
 }
-
-const SHARE_SIGN: Record<string, number> = { BUY: 1, TRANSFER_IN: 1, SELL: -1, TRANSFER_OUT: -1 };
 
 /**
  * The figures of every movement, oldest first: a selected purchase counts in the
@@ -341,42 +411,30 @@ const SHARE_SIGN: Record<string, number> = { BUY: 1, TRANSFER_IN: 1, SELL: -1, T
  */
 export function resolveDrafts(
   movements: Movement[],
-  portfolio: ActivityDetails[],
+  activities: ActivityDetails[],
   typed: Readonly<Record<string, Typed>>,
   selected: ReadonlySet<string>,
 ): Map<string, Draft> {
-  const events = portfolio
-    .filter(
-      ({ assetId, activityType }) =>
-        assetId && (SHARE_SIGN[activityType] || activityType === "SPLIT"),
-    )
-    .map((activity) => ({
-      assetId: activity.assetId,
-      at: time(activity),
-      change: (SHARE_SIGN[activity.activityType] ?? 0) * Number(activity.quantity ?? 0),
-      ratio: activity.activityType === "SPLIT" ? Number(activity.amount ?? 1) : 1,
-    }));
-
+  const events = shareEvents(activities);
   const drafts = new Map<string, Draft>();
   for (const movement of movements) {
     if (movement.status === "done") continue;
     const at = time(movement.activity);
-    const before = events
-      .filter((event) => event.assetId === movement.asset?.id && event.at <= at)
-      .sort((a, b) => a.at - b.at);
-    const held = before.reduce((sum, { change, ratio }) => sum * ratio + change, 0);
+    const accountId = movement.portfolio?.id ?? "";
+    const assetId = movement.asset?.id ?? "";
+    const before = eventsUntil(events, accountId, assetId, at);
+    const held = sharesAfter(before);
     const recent = before.some((event) => at - event.at <= RECENT_TRADE);
     const draft = resolveDraft(movement, typed[movement.id] ?? {}, held, recent);
     drafts.set(movement.id, draft);
     if (
-      movement.asset &&
-      movement.kind !== "dividend" &&
+      (movement.kind === "purchase" || movement.kind === "sale") &&
       !movement.saved.trade &&
       !draft.problem &&
       selected.has(movement.id)
     ) {
       const sign = movement.kind === "purchase" ? 1 : -1;
-      events.push({ assetId: movement.asset.id, at, change: sign * draft.shares, ratio: 1 });
+      events.push({ accountId, assetId, at, change: sign * draft.shares, ratio: 1 });
     }
   }
   return drafts;
@@ -390,7 +448,7 @@ interface Charge {
 
 export interface Leg {
   role: LegRole;
-  activityType: "TRANSFER_IN" | "TRANSFER_OUT" | "BUY" | "SELL" | "DIVIDEND";
+  activityType: "TRANSFER_IN" | "TRANSFER_OUT" | "BUY" | "SELL" | "DIVIDEND" | "FEE";
   /** The money that moves, always after commission and taxes. */
   amount: Cents;
   description: string;
@@ -406,6 +464,7 @@ const LEG_TEXT = {
   dividend: "Dividendo",
   purchase: "Compra de acciones",
   sale: "Venta de acciones",
+  custody: "Gastos de custodia",
 };
 
 /**
@@ -431,40 +490,24 @@ export function buildLegs(movement: Movement, draft: Draft): Leg[] {
 
   const transfer: Leg = {
     role: "transfer",
-    activityType: kind === "purchase" ? "TRANSFER_IN" : "TRANSFER_OUT",
+    activityType: isOutflow(kind) ? "TRANSFER_IN" : "TRANSFER_OUT",
     amount,
     description,
   };
-  const trade: Leg = {
-    role: "trade",
-    activityType: TRADE_TYPE[kind],
-    amount,
-    description,
+  const figures = {
     shares: draft.shares,
     price: draft.price,
     fee: draft.fee,
     tax: draft.tax + draft.vat,
     charges,
   };
-  return kind === "purchase" ? [transfer, trade] : [trade, transfer];
-}
-
-export type PortfolioAccount =
-  | { status: "ready"; account: Account }
-  | { status: "missing" }
-  | { status: "ambiguous"; names: string[] };
-
-/** The securities account in euros, tracked by transactions, with BBVA in its name. */
-export function findPortfolio(accounts: Account[]): PortfolioAccount {
-  const suitable = accounts.filter(
-    (account) =>
-      !account.isArchived &&
-      /\bbbva\b/i.test(account.name) &&
-      account.accountType === "SECURITIES" &&
-      account.currency === "EUR" &&
-      account.trackingMode === "TRANSACTIONS",
-  );
-  if (suitable.length === 1) return { status: "ready", account: suitable[0] };
-  if (suitable.length === 0) return { status: "missing" };
-  return { status: "ambiguous", names: suitable.map(({ name }) => name) };
+  // A commission of its own is only an amount: it has no shares, price or lines.
+  const trade: Leg = {
+    role: "trade",
+    activityType: TRADE_TYPE[kind],
+    amount,
+    description,
+    ...(kind === "custody" ? {} : figures),
+  };
+  return isOutflow(kind) ? [transfer, trade] : [trade, transfer];
 }

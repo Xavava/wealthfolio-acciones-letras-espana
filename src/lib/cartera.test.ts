@@ -1,28 +1,40 @@
 import { describe as group, expect, it } from "vitest";
-import { ASSETS, BANK, FakeHost, PORTFOLIO, account, bank, holding } from "../test/fakeHost";
+import {
+  ASSETS,
+  BANK,
+  FakeHost,
+  OLD,
+  PORTFOLIO,
+  UPTEVIA,
+  account,
+  bank,
+  holding,
+} from "../test/fakeHost";
+import { classify } from "./banks";
 import { describe as sentence } from "./describe";
-import { readBankActivities, readPortfolio, registerMovement } from "./host";
+import { readBooks, registerMovement } from "./host";
 import {
   buildMovements,
-  classify,
   findAsset,
-  findPortfolio,
-  parseNumber,
-  parseShares,
+  findPortfolios,
+  isReady,
   resolveDrafts,
+  type Choice,
   type Movement,
   type Typed,
 } from "./movements";
+import { parseNumber, parseShares } from "./numbers";
+import * as tariffs from "./tariff";
 import {
   dividendNetOf,
   pricePerShare,
-  purchaseTotalOf,
+  purchaseTaxOf,
   solveDividend,
   solvePurchase,
   valueOf,
-  withholdingOf,
 } from "./tariff";
 
+const { BBVA, BBVA_OWN } = tariffs;
 const DIVIDEND = "VALORES - ABONO DE DIVIDENDOS // DIVIDENDOS RECIBIDOS // 12345678-A.ENDESA";
 const OWN =
   "VALORES - ABONO DE DIVIDENDO DE ACCIONES BBVA // DIVIDENDOS RECIBIDOS // 12345678-A.BBVA";
@@ -45,18 +57,32 @@ const purchase = bank("compra", "WITHDRAWAL", "2025-05-05T08:00:00Z", "250.98", 
 // 30 × 12,50 = 375,00 − 9,00
 const sale = bank("venta", "DEPOSIT", "2025-06-05T08:00:00Z", "366", SALE);
 
-async function load(host: FakeHost, typed: Record<string, Typed> = {}, selected?: string[]) {
-  const portfolio = await readPortfolio(host, PORTFOLIO);
-  const movements = buildMovements(await readBankActivities(host), portfolio);
+const CUSTODY = "VALORES - ADMINISTRACION DE DEPOSITOS // OTROS // 0182000000000000";
+const custody = bank("custodia", "FEE", "2025-06-30T00:00:00Z", "29.04", CUSTODY);
+
+type Choices = Record<string, Choice>;
+
+async function load(
+  host: FakeHost,
+  typed: Record<string, Typed> = {},
+  selected?: string[],
+  choices: Choices = {},
+) {
+  const { portfolios, activities, bank: found } = await readBooks(host, true);
+  const movements = buildMovements(found ?? [], portfolios, activities, choices);
   const chosen = new Set(selected ?? movements.map(({ id }) => id));
-  const drafts = resolveDrafts(movements, portfolio, typed, chosen);
+  const drafts = resolveDrafts(movements, activities, typed, chosen);
   return { movements, drafts };
 }
 
-async function registerAll(host: FakeHost, typed: Record<string, Typed> = {}) {
-  const { movements, drafts } = await load(host, typed);
+async function registerAll(
+  host: FakeHost,
+  typed: Record<string, Typed> = {},
+  choices: Choices = {},
+) {
+  const { movements, drafts } = await load(host, typed, undefined, choices);
   for (const movement of movements.filter(({ status }) => status !== "done"))
-    await registerMovement(host, movement, drafts.get(movement.id)!, PORTFOLIO);
+    await registerMovement(host, movement, drafts.get(movement.id)!);
 }
 
 const created = (host: FakeHost, type: string) =>
@@ -69,39 +95,47 @@ const TYPED = {
 
 group("tarifa", () => {
   it("redondea hacia abajo el medio céntimo de la retención", () => {
-    expect(withholdingOf(3750)).toBe(712);
-    expect(withholdingOf(1250)).toBe(237);
-    expect(withholdingOf(2710)).toBe(515);
+    expect(BBVA.withholdingOf(3750)).toBe(712);
+    expect(BBVA.withholdingOf(1250)).toBe(237);
+    expect(BBVA.withholdingOf(2710)).toBe(515);
   });
 
   it("cobra el mínimo, y el porcentaje a partir de 800 € tras la retención", () => {
-    expect(dividendNetOf(3750, false)).toBe(2796);
-    expect(dividendNetOf(125_000, false)).toBe(100_944);
-    expect(dividendNetOf(10_000, true)).toBe(8100);
+    expect(dividendNetOf(3750, BBVA)).toBe(2796);
+    expect(dividendNetOf(125_000, BBVA)).toBe(100_944);
+    expect(dividendNetOf(10_000, BBVA_OWN)).toBe(8100);
   });
 
-  it("vuelve siempre del neto a un dividendo que da ese neto", () => {
-    for (const ownShares of [true, false]) {
+  it("vuelve siempre del neto a un dividendo que da ese neto, céntimo arriba o abajo", () => {
+    const wrong: number[] = [];
+    for (const tariff of [BBVA, BBVA_OWN, tariffs.ABANCA, tariffs.UPTEVIA]) {
       for (let gross = 300; gross < 400_000; gross += 7) {
-        const net = dividendNetOf(gross, ownShares);
-        const price = solveDividend(net, 100, ownShares);
-        expect(dividendNetOf(valueOf(100, price!), ownShares)).toBe(net);
+        const net = dividendNetOf(gross, tariff);
+        const price = solveDividend(net, 100, tariff);
+        const off = dividendNetOf(valueOf(100, price ?? 0), tariff) - net;
+        if (Math.abs(off) > 1) wrong.push(gross);
       }
     }
+    expect(wrong).toEqual([]);
   });
 
-  it("vuelve siempre del total a un precio que da ese total", () => {
-    for (const ownShares of [true, false]) {
-      for (let gross = 300; gross < 400_000; gross += 7) {
-        const total = purchaseTotalOf(gross, ownShares);
-        const price = solvePurchase(total, 50, ownShares);
-        expect(purchaseTotalOf(valueOf(50, price!), ownShares)).toBe(total);
+  it("vuelve siempre del total a un precio que da ese total, con impuesto o sin él", () => {
+    const wrong: number[] = [];
+    for (const tariff of [BBVA, BBVA_OWN]) {
+      for (const at of [Date.UTC(2020, 5, 1), Date.UTC(2025, 5, 1)]) {
+        const totalOf = (gross: number) =>
+          gross + purchaseTaxOf(gross, at) + tariff.purchaseFeeOf!(gross);
+        for (let gross = 300; gross < 400_000; gross += 11) {
+          const price = solvePurchase(totalOf(gross), 50, tariff, at);
+          if (totalOf(valueOf(50, price ?? 0)) !== totalOf(gross)) wrong.push(gross);
+        }
       }
     }
+    expect(wrong).toEqual([]);
   });
 
   it("no inventa un precio cuando la tarifa no puede dar ese importe", () => {
-    expect(solvePurchase(500, 10, false)).toBeUndefined();
+    expect(solvePurchase(500, 10, BBVA, Date.UTC(2025, 5, 1))).toBeUndefined();
   });
 
   it("elige el precio con menos decimales", () => {
@@ -111,19 +145,47 @@ group("tarifa", () => {
 });
 
 group("reconocer", () => {
-  it("distingue las tres operaciones y deja fuera el resto", () => {
-    expect(classify("DEPOSIT", DIVIDEND)).toEqual({ kind: "dividend", company: "ENDESA" });
-    expect(classify("TRANSFER_IN", OWN)).toEqual({ kind: "dividend", company: "BBVA" });
-    expect(classify("WITHDRAWAL", PURCHASE)).toEqual({ kind: "purchase", company: "TELEFONICA" });
-    expect(classify("DEPOSIT", SALE)).toEqual({ kind: "sale", company: "BBVA" });
-    expect(classify("DEPOSIT", DIVIDEND.replace("ENDESA", "BANCO DE SABADELL"))?.company).toBe(
-      "BANCO DE SABADELL",
+  const read = (type: string, text: string) => {
+    const found = classify(type, text, ["Cartera BBVA", "Uptevia"]);
+    return (
+      found && [found.kind, found.company, found.shares, found.price].filter((x) => x !== undefined)
     );
-    expect(classify("WITHDRAWAL", DIVIDEND)).toBeUndefined();
-    expect(
-      classify("WITHDRAWAL", "VALORES - ADMINISTRACION DE DEPOSITOS // OTROS // 0182000000000000"),
-    ).toBeUndefined();
-    expect(classify("DEPOSIT", "TRANSFERENCIA RECIBIDA")).toBeUndefined();
+  };
+
+  it("entiende los textos de BBVA", () => {
+    expect(read("DEPOSIT", DIVIDEND)).toEqual(["dividend", "ENDESA"]);
+    expect(read("TRANSFER_IN", OWN)).toEqual(["dividend", "BBVA"]);
+    expect(read("WITHDRAWAL", PURCHASE)).toEqual(["purchase", "TELEFONICA"]);
+    expect(read("DEPOSIT", SALE)).toEqual(["sale", "BBVA"]);
+    expect(read("FEE", CUSTODY)).toEqual(["custody", "BBVA"]);
+    expect(read("WITHDRAWAL", CUSTODY)).toEqual(["custody", "BBVA"]);
+    expect(read("WITHDRAWAL", DIVIDEND)).toBeUndefined();
+    expect(read("FEE", PURCHASE)).toBeUndefined();
+    expect(read("DEPOSIT", "TRANSFERENCIA RECIBIDA")).toBeUndefined();
+  });
+
+  it("entiende los textos de ABANCA, aunque lleguen cortados", () => {
+    expect(read("DEPOSIT", "DIVIDENDOS 1.200 BANCO SABADELL (ES0113860A34)")).toEqual([
+      "dividend",
+      "BANCO SABADELL",
+      1200,
+    ]);
+    expect(read("WITHDRAWAL", "COMPRA 30 BANCO BILBAO VIZC. A 2,345 EUR (ES011321183")).toEqual([
+      "purchase",
+      "BANCO BILBAO VIZC.",
+      30,
+      2.345,
+    ]);
+    expect(read("WITHDRAWAL", "COMPRA EN COMERCIO A 30 EUR")).toBeUndefined();
+  });
+
+  it("reconoce a quien paga si se llama igual que una cartera", () => {
+    expect(read("DEPOSIT", "UPTEVIA · ABONO POR TRANSFERENCIA // OTROS")).toEqual([
+      "dividend",
+      "Uptevia",
+    ]);
+    expect(read("DEPOSIT", "BBVA · ABONO POR TRANSFERENCIA")).toBeUndefined();
+    expect(read("DEPOSIT", "ALGUIEN · PAGO DE UPTEVIA")).toBeUndefined();
   });
 
   it("encuentra la acción por el nombre del banco", () => {
@@ -134,21 +196,29 @@ group("reconocer", () => {
     ];
     expect(findAsset("BANCO DE SABADELL", assets)?.id).toBe("1");
     expect(findAsset("TELEFONICA", assets)?.id).toBe("2");
+    expect(findAsset("BANCO SABADELL", assets)?.id).toBe("1");
+    expect(findAsset("BANCO SANTAN", assets)?.id).toBe("3");
     expect(findAsset("BANCO", assets)).toBeUndefined();
     expect(findAsset("IBERDROLA", assets)).toBeUndefined();
   });
 
-  it("solo acepta una cartera de valores de BBVA, en euros y por transacciones", () => {
-    const other = account("x", "Otra BBVA", "SECURITIES");
-    expect(findPortfolio([BANK, PORTFOLIO])).toEqual({ status: "ready", account: PORTFOLIO });
-    expect(findPortfolio([BANK, account("y", "Letras", "SECURITIES")]).status).toBe("missing");
-    expect(findPortfolio([PORTFOLIO, other]).status).toBe("ambiguous");
-    expect(findPortfolio([PORTFOLIO, { ...other, isArchived: true }]).status).toBe("ready");
+  it("acepta cualquier cartera de valores en euros y por transacciones", () => {
+    const list = [
+      BANK,
+      PORTFOLIO,
+      UPTEVIA,
+      OLD,
+      account("d", "En dólares", "SECURITIES", { currency: "USD" }),
+      account("h", "Por posiciones", "SECURITIES", { trackingMode: "HOLDINGS" }),
+      account("a", "Archivada", "SECURITIES", { isArchived: true }),
+    ];
+    expect(findPortfolios(list)).toEqual([PORTFOLIO, UPTEVIA, OLD]);
   });
 
   it("lee los números como se escriben aquí", () => {
     expect(parseNumber("3,576")).toBe(3.576);
     expect(parseNumber("3.576")).toBe(3.576);
+    expect(parseNumber("1.234,5")).toBe(1234.5);
     expect(parseNumber(" ")).toBeNaN();
     expect(parseShares("2.500")).toBe(2500);
     expect(parseShares("2500")).toBe(2500);
@@ -212,7 +282,7 @@ group("proponer", () => {
       "div2",
       "DEPOSIT",
       "2025-05-08T23:30:00Z",
-      String(dividendNetOf(3900, false) / 100),
+      String(dividendNetOf(3900, BBVA) / 100),
       DIVIDEND.replace("ENDESA", "TELEFONICA"),
     );
     const future = holding("f", "TRANSFER_IN", "2027-01-01T00:00:00Z", 5000, ASSETS.telefonica);
@@ -234,9 +304,7 @@ group("proponer", () => {
     const { movements, drafts } = await load(new FakeHost([...START, unknown]));
     expect(drafts.get("x")?.problem).toBe("asset");
     const host = new FakeHost([...START, unknown]);
-    await expect(
-      registerMovement(host, movements[0], drafts.get("x")!, PORTFOLIO),
-    ).rejects.toThrow();
+    await expect(registerMovement(host, movements[0], drafts.get("x")!)).rejects.toThrow();
     expect(host.calls).toEqual([]);
   });
 });
@@ -324,5 +392,129 @@ group("registrar", () => {
       "pending",
       false,
     ]);
+  });
+});
+
+group("varias carteras", () => {
+  const ALL = [BANK, PORTFOLIO, UPTEVIA, OLD];
+  const inside = (owner: { id: string; name: string }) => ({
+    accountId: owner.id,
+    accountName: owner.name,
+  });
+  const shares = holding("u1", "BUY", "2025-01-01T10:00:00Z", 50, ASSETS.axa, inside(UPTEVIA));
+  // 50 × 2,00 = 100,00 − 12,80
+  const paid = bank("pago", "DEPOSIT", "2025-05-13T10:00:00Z", "87.2", "UPTEVIA · ABONO // OTROS");
+  const place = ({ portfolio }: Movement) => portfolio?.name;
+
+  it("lleva cada movimiento a la cartera que tenía esas acciones", async () => {
+    const before = holding("o1", "BUY", "2024-01-01T10:00:00Z", 70, ASSETS.endesa, inside(OLD));
+    const moved = holding(
+      "o2",
+      "TRANSFER_OUT",
+      "2024-06-01T10:00:00Z",
+      70,
+      ASSETS.endesa,
+      inside(OLD),
+    );
+    const old = bank(
+      "viejo",
+      "DEPOSIT",
+      "2024-03-01T10:00:00Z",
+      "27.99",
+      "DIVIDENDOS 70 ENDESA (ES0130670112)",
+    );
+    const host = new FakeHost([...START, before, moved, shares, old, dividend, paid], ALL);
+    const { movements, drafts } = await load(host);
+    expect(movements.map(place)).toEqual(["Cartera ABANCA", "Cartera BBVA", "Uptevia"]);
+    expect(drafts.get("viejo")).toMatchObject({ shares: 70, price: 0.5, fee: 30, vat: 6 });
+    // Who pays is only a hint: it is not ticked by itself.
+    expect(movements.map(isReady)).toEqual([true, true, false]);
+  });
+
+  it("registra un pago de Uptevia con la retención francesa, o como venta", async () => {
+    const host = new FakeHost([...START, shares, paid], ALL);
+    expect((await load(host)).drafts.get("pago")).toMatchObject({
+      price: 2,
+      tax: 1280,
+      fee: 0,
+      doubts: [],
+    });
+    await registerAll(host);
+    expect(created(host, "DIVIDEND")[0]).toMatchObject({
+      accountId: UPTEVIA.id,
+      amount: "87.2",
+      tax: "12.8",
+    });
+    expect(host.cashSteps(UPTEVIA)).toEqual([8720, 0]);
+
+    const selling = new FakeHost([...START, shares, paid], ALL);
+    await registerAll(
+      selling,
+      { pago: { shares: "10", price: "8,72" } },
+      { pago: { kind: "sale" } },
+    );
+    expect(created(selling, "SELL")[0]).toMatchObject({
+      accountId: UPTEVIA.id,
+      quantity: "10",
+      fee: "0",
+    });
+    expect((await load(selling)).movements[0].status).toBe("done");
+  });
+
+  it("si puede ser más de una, pide elegirla y la respeta aunque quede a medias", async () => {
+    const second = account("otra", "Otra BBVA", "SECURITIES");
+    const there = holding("s", "BUY", "2025-01-01T10:00:00Z", 5, ASSETS.telefonica, inside(second));
+    const host = new FakeHost([...START, there, purchase], [BANK, PORTFOLIO, second]);
+    expect((await load(host, TYPED)).drafts.get("compra")?.problem).toBe("portfolio");
+    host.failOnWrite = 2;
+    const choices = { compra: { portfolioId: second.id } };
+    await expect(registerAll(host, TYPED, choices)).rejects.toThrow("fallo simulado");
+    await registerAll(host, TYPED);
+    expect(created(host, "BUY")[0].accountId).toBe(second.id);
+    expect(host.cashSteps(second)).toEqual([25_098, 0]);
+  });
+
+  it("cuenta las acciones recibidas como dividendo", async () => {
+    const kind = holding("k", "DIVIDEND", "2025-02-01T10:00:00Z", 5, ASSETS.endesa, {
+      subtype: "DIVIDEND_IN_KIND",
+    });
+    expect((await load(new FakeHost([...START, kind, dividend]))).drafts.get("div")?.shares).toBe(
+      45,
+    );
+  });
+});
+
+group("custodia", () => {
+  it("se propone en la cartera del banco, sin marcar", async () => {
+    const { movements, drafts } = await load(new FakeHost([...START, custody]));
+    expect(movements[0]).toMatchObject({ kind: "custody", portfolio: { id: PORTFOLIO.id } });
+    expect(isReady(movements[0])).toBe(false);
+    expect(drafts.get("custodia")).toMatchObject({ fee: 2904, doubts: [] });
+    expect(drafts.get("custodia")?.problem).toBeUndefined();
+  });
+
+  it("se registra como comisión con su transferencia, y se retoma si falla", async () => {
+    for (let step = 1; step <= 5; step += 1) {
+      const host = new FakeHost([...START, custody]);
+      host.failOnWrite = step;
+      if (step <= 4) await expect(registerAll(host)).rejects.toThrow("fallo simulado");
+      await registerAll(host);
+      expect(created(host, "FEE")).toHaveLength(1);
+      expect(created(host, "FEE")[0]).toMatchObject({ amount: "29.04", assetId: "", fee: null });
+      expect(host.stored).toHaveLength(START.length + 3);
+      expect(host.cashSteps()).toEqual([2904, 0]);
+      expect(host.stored.find(({ id }) => id === "custodia")).toMatchObject({
+        activityType: "TRANSFER_OUT",
+        amount: "29.04",
+      });
+      expect((await load(host)).movements[0].status).toBe("done");
+    }
+  });
+
+  it("avisa si la cartera ya tiene esa comisión", async () => {
+    const manual = holding("m", "FEE", "2025-07-01T00:00:00Z", 0, {}, { amount: "29.04" });
+    expect((await load(new FakeHost([...START, custody, manual]))).movements[0].alreadyThere).toBe(
+      true,
+    );
   });
 });

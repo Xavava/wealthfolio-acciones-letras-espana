@@ -1,13 +1,19 @@
+import type { TradeKind } from "./banks";
 import type { Doubt, Draft, Movement, Problem } from "./movements";
 import type { Cents } from "./tariff";
 
-export const KIND_LABEL = { dividend: "Dividendo", purchase: "Compra", sale: "Venta" } as const;
+export const KIND_LABEL = {
+  dividend: "Dividendo",
+  purchase: "Compra",
+  sale: "Venta",
+  custody: "Custodia",
+} as const;
 
 export const FIELD_LABEL = {
   dividend: { shares: "Acciones", price: "Dividendo por acción (€)", tax: "Retención (€)" },
   purchase: { shares: "Acciones", price: "Precio (€)", tax: "Impuesto (€)" },
   sale: { shares: "Acciones", price: "Precio (€)", tax: "Impuestos (€)" },
-} as const;
+} as const satisfies Record<TradeKind, object>;
 
 type Money = (value: Cents) => string;
 
@@ -28,7 +34,11 @@ export function describe(movement: Movement, draft: Draft, money: Money): string
 export function problemText(problem: Problem, movement: Movement, held: string): string {
   switch (problem) {
     case "asset":
-      return `«${movement.company}» no está en la cartera. Registra esta operación a mano en Wealthfolio y vincúlala; las siguientes ya se reconocerán.`;
+      return movement.payer
+        ? `En «${movement.company}» no consta una única acción en esa fecha. Registra esta operación a mano en Wealthfolio y vincúlala.`
+        : `«${movement.company}» no está en ninguna cartera. Registra esta operación a mano en Wealthfolio y vincúlala; las siguientes ya se reconocerán.`;
+    case "portfolio":
+      return "Elige a qué cartera corresponde.";
     case "shares":
       return "Escribe cuántas acciones fueron.";
     case "price":

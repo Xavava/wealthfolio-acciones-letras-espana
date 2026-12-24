@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { QueryKeys, type ActivityDetails, type HostAPI } from "@wealthfolio/addon-sdk";
+import { QueryKeys, type HostAPI } from "@wealthfolio/addon-sdk";
 import {
   Alert,
   AlertDescription,
@@ -15,86 +15,39 @@ import {
 } from "@wealthfolio/ui";
 import { MovementRow } from "../components/MovementRow";
 import { errorText } from "../lib/describe";
-import { readBankActivities, readPortfolio, registerMovement } from "../lib/host";
+import { readBooks, registerMovement, type Books } from "../lib/host";
 import {
   buildMovements,
-  findPortfolio,
+  isReady,
   resolveDrafts,
+  type Choice,
   type Movement,
-  type PortfolioAccount,
   type Typed,
 } from "../lib/movements";
 import type { Cents } from "../lib/tariff";
-
-interface Loaded {
-  account: PortfolioAccount;
-  portfolio: ActivityDetails[];
-  /** Undefined until the user searches. */
-  movements?: Movement[];
-}
-
-/** Opening the page only looks for the account: movements are read with «Buscar». */
-async function load(api: HostAPI, withMovements: boolean): Promise<Loaded> {
-  const account = findPortfolio(await api.accounts.getAll());
-  if (account.status !== "ready" || !withMovements) return { account, portfolio: [] };
-  const portfolio = await readPortfolio(api, account.account);
-  const movements = buildMovements(await readBankActivities(api), portfolio);
-  return { account, portfolio, movements };
-}
-
-function AccountNotice({ account }: { account: PortfolioAccount }) {
-  if (account.status === "ready") return null;
-  return (
-    <Alert variant="warning">
-      <AlertTitle>
-        {account.status === "missing"
-          ? "No encuentro la cartera de BBVA"
-          : "Hay más de una cartera de BBVA"}
-      </AlertTitle>
-      <AlertDescription>
-        <p>
-          {account.status === "missing"
-            ? "Tiene que ser una cuenta de tipo Valores, en EUR, con modo de seguimiento Transacciones y con «BBVA» en el nombre. Créala o cámbiala en Ajustes → Cuentas."
-            : `Solo una puede llevar «BBVA» en el nombre: ${account.names.join(", ")}. Cambia el nombre de las otras en Ajustes → Cuentas.`}
-        </p>
-      </AlertDescription>
-    </Alert>
-  );
-}
 
 export function CarteraPage({ api }: { api: HostAPI }) {
   const { formatAmount } = useAmountFormatting();
   const money = useCallback((value: Cents) => formatAmount(value / 100, "EUR"), [formatAmount]);
 
-  const [loaded, setLoaded] = useState<Loaded>();
+  const [loaded, setLoaded] = useState<Books>();
   const [reading, setReading] = useState(false);
   const [progress, setProgress] = useState<{ current: number; total: number }>();
   const [problem, setProblem] = useState<{ title: string; detail: string }>();
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [choices, setChoices] = useState<Readonly<Record<string, Choice>>>({});
   const [typed, setTyped] = useState<Readonly<Record<string, Typed>>>({});
 
   const read = useCallback(
     async (withMovements: boolean) => {
       setReading(true);
       try {
-        const next = await load(api, withMovements);
+        const next = await readBooks(api, withMovements);
         setLoaded(next);
-        // Purchases and sales are ticked when their shares are typed.
-        setSelected(
-          new Set(
-            (next.movements ?? [])
-              .filter(
-                (movement) =>
-                  movement.status === "partial" ||
-                  (movement.status === "pending" &&
-                    movement.kind === "dividend" &&
-                    movement.asset !== undefined &&
-                    !movement.unlinkedTransfer &&
-                    !movement.alreadyThere),
-              )
-              .map(({ id }) => id),
-          ),
-        );
+        setChoices({});
+        // What needs something typed or chosen is ticked when the user does it.
+        const found = buildMovements(next.bank ?? [], next.portfolios, next.activities);
+        setSelected(new Set(found.filter(isReady).map(({ id }) => id)));
       } catch (error) {
         setProblem({ title: "No se han podido leer los movimientos", detail: errorText(error) });
       } finally {
@@ -108,20 +61,22 @@ export function CarteraPage({ api }: { api: HostAPI }) {
     void read(false);
   }, [read]);
 
-  const movements = loaded?.movements ?? [];
+  const movements = useMemo(
+    () =>
+      loaded
+        ? buildMovements(loaded.bank ?? [], loaded.portfolios, loaded.activities, choices)
+        : [],
+    [loaded, choices],
+  );
   const drafts = useMemo(
-    () => resolveDrafts(loaded?.movements ?? [], loaded?.portfolio ?? [], typed, selected),
-    [loaded, typed, selected],
+    () => resolveDrafts(movements, loaded?.activities ?? [], typed, selected),
+    [loaded, movements, typed, selected],
   );
   const pending = movements.filter(({ status }) => status !== "done");
   const chosen = pending.filter(({ id }) => selected.has(id));
-  const account = loaded?.account.status === "ready" ? loaded.account.account : undefined;
   const busy = reading || progress !== undefined;
   const canRegister =
-    !busy &&
-    account !== undefined &&
-    chosen.length > 0 &&
-    chosen.every(({ id }) => drafts.get(id)?.problem === undefined);
+    !busy && chosen.length > 0 && chosen.every(({ id }) => drafts.get(id)?.problem === undefined);
 
   function select(id: string, checked: boolean) {
     setSelected((previous) => {
@@ -140,15 +95,22 @@ export function CarteraPage({ api }: { api: HostAPI }) {
     if (!movement.alreadyThere && !movement.unlinkedTransfer) select(movement.id, true);
   }
 
+  function choose(movement: Movement, choice: Choice) {
+    setChoices((previous) => ({ ...previous, [movement.id]: choice }));
+    // The figures typed for a dividend are not those of a sale.
+    if (choice.kind) setTyped((previous) => ({ ...previous, [movement.id]: {} }));
+    if (!movement.alreadyThere && !movement.unlinkedTransfer) select(movement.id, true);
+  }
+
   /** Oldest first, and stops at the first failure: the later ones build on it. */
   async function register() {
-    if (!account || !canRegister) return;
+    if (!canRegister) return;
     setProblem(undefined);
     let done = 0;
     try {
       for (const movement of chosen) {
         setProgress({ current: done + 1, total: chosen.length });
-        await registerMovement(api, movement, drafts.get(movement.id)!, account);
+        await registerMovement(api, movement, drafts.get(movement.id)!);
         done += 1;
       }
       api.toast.success(done === 1 ? "Movimiento registrado." : `${done} movimientos registrados.`);
@@ -164,13 +126,32 @@ export function CarteraPage({ api }: { api: HostAPI }) {
     }
   }
 
+  const newest = [...pending].reverse();
+  const custody = newest.filter(({ kind }) => kind === "custody");
+  const trades = newest.filter(({ kind }) => kind !== "custody");
+  const row = (movement: Movement) => (
+    <MovementRow
+      key={movement.id}
+      movement={movement}
+      draft={drafts.get(movement.id)!}
+      portfolios={loaded?.portfolios ?? []}
+      selected={selected.has(movement.id)}
+      disabled={busy}
+      money={money}
+      onSelect={(checked) => select(movement.id, checked)}
+      onType={(field, text) => type(movement, field, text)}
+      onChoose={(choice) => choose(movement, choice)}
+    />
+  );
+
   return (
     <div className="space-y-4 p-6">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold">Acciones BBVA</h1>
+          <h1 className="text-xl font-semibold">Acciones</h1>
           <p className="text-sm text-muted-foreground">
-            Lleva a la cartera los dividendos, las compras y las ventas que pasan por el banco.
+            Lleva a tus carteras los dividendos, las compras, las ventas y la custodia que pasan por
+            el banco.
           </p>
         </div>
         <Button
@@ -196,38 +177,47 @@ export function CarteraPage({ api }: { api: HostAPI }) {
         </Alert>
       ) : null}
 
-      {loaded ? <AccountNotice account={loaded.account} /> : null}
+      {loaded?.portfolios.length === 0 ? (
+        <Alert variant="warning">
+          <AlertTitle>No encuentro ninguna cartera de valores</AlertTitle>
+          <AlertDescription>
+            <p>
+              Tiene que ser una cuenta de tipo Valores, en EUR y con modo de seguimiento
+              Transacciones. Créala o cámbiala en Ajustes → Cuentas.
+            </p>
+          </AlertDescription>
+        </Alert>
+      ) : null}
 
-      {account ? (
+      {loaded && loaded.portfolios.length > 0 ? (
         <Card>
           <CardHeader>
             <CardTitle>Movimientos por registrar</CardTitle>
             <CardDescription>
-              {!loaded?.movements
+              {!loaded.bank
                 ? "Pulsa «Buscar» para ver si hay movimientos nuevos del banco."
                 : movements.length === 0
-                  ? "No hay ningún movimiento de acciones de BBVA."
+                  ? "No hay ningún movimiento de acciones."
                   : pending.length === 0
-                    ? "No queda ninguno: todo está vinculado con la cartera."
-                    : `Se guardarán en «${account.name}». Las cifras son una propuesta: compruébalas con el justificante del banco.`}
+                    ? "No queda ninguno: todo está vinculado con su cartera."
+                    : "Las cifras y la cartera son una propuesta: compruébalas con el justificante del banco."}
             </CardDescription>
           </CardHeader>
           {pending.length > 0 ? (
             <>
-              <CardContent className="divide-y">
-                {[...pending].reverse().map((movement) => (
-                  <MovementRow
-                    key={movement.id}
-                    movement={movement}
-                    draft={drafts.get(movement.id)!}
-                    selected={selected.has(movement.id)}
-                    disabled={busy}
-                    money={money}
-                    onSelect={(checked) => select(movement.id, checked)}
-                    onType={(field, text) => type(movement, field, text)}
-                  />
-                ))}
-              </CardContent>
+              {trades.length > 0 ? (
+                <CardContent className="divide-y">{trades.map(row)}</CardContent>
+              ) : null}
+              {custody.length > 0 ? (
+                <CardContent className="space-y-2 border-t pt-4">
+                  <h2 className="text-sm font-medium">Gastos de custodia</h2>
+                  <p className="text-sm text-muted-foreground">
+                    Al registrarlos cuentan en la rentabilidad de la cartera. A cambio, en Gastos
+                    dejan de aparecer como gasto y pasan a contar como ahorro.
+                  </p>
+                  <div className="divide-y">{custody.map(row)}</div>
+                </CardContent>
+              ) : null}
               <CardFooter className="flex items-center justify-between gap-4 border-t pt-4">
                 <p className="text-sm text-muted-foreground">
                   Nada se guarda hasta que pulses el botón.

@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.0] - 2026-12-24
+
+- Sirve para todas las carteras de valores, no solo la de BBVA: propone una en cada movimiento y se
+  puede cambiar.
+- Reconoce también los textos de ABANCA y los pagos de Uptevia, con su retención francesa.
+- Gastos de custodia de BBVA, aparte y sin marcar.
+- Cuenta las acciones recibidas como dividendo, y propone mejor el dividendo por acción.
+- Pasa a llamarse «Acciones».
+
 ## [0.1.0] - 2026-12-24
 
 - Primera versión: dividendos, compras y ventas de acciones de la cuenta de BBVA a la cartera, con la
