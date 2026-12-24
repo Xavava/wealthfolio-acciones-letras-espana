@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0] - 2026-12-24
+
+- Se llama «Acciones y Letras» y lleva también las Letras del Tesoro, con las mismas reglas que su add-on
+  separado, que ya no hace falta. Un solo «Buscar» y un solo «Registrar» para todo.
+- Encuentra solo la cuenta donde ya están las Letras. Lo registrado se reconoce y no se repite.
+- «Carteras y cuentas» es un desplegable, abierto solo si falta elegir alguna cuenta.
+- Sin permisos nuevos.
+
 ## [0.3.1] - 2026-12-24
 
 - «Ocultar» quita de la lista las carteras sin cuenta, como las de Letras o el plan de pensiones, y

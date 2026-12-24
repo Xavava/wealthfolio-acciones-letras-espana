@@ -13,10 +13,26 @@ import {
   CardTitle,
   useAmountFormatting,
 } from "@wealthfolio/ui";
+import { ChevronDown, ChevronUp } from "lucide-react";
+import { LetrasNotice, LetrasSummary } from "../letras/LetrasParts";
+import { LetrasRow } from "../letras/LetrasRow";
+import {
+  readBankActivities,
+  readLetrasSetup,
+  registerLetras,
+  saveAccount,
+  type LetrasSetup,
+} from "../letras/host";
+import {
+  LETRA_VALUE,
+  buildMovements as buildLetras,
+  findOversold,
+  isValidNominal,
+  type Movement as LetrasMovement,
+} from "../letras/movements";
 import { Choose } from "../components/Choose";
 import { MovementRow } from "../components/MovementRow";
 import type { Kind } from "../lib/banks";
-import { errorText } from "../lib/describe";
 import {
   readBooks,
   readSetup,
@@ -34,6 +50,14 @@ import {
   type Typed,
 } from "../lib/movements";
 import type { Cents } from "../lib/tariff";
+import { errorText } from "../lib/wealthfolio";
+
+const accountOf = ({ account }: LetrasSetup) =>
+  account.status === "ready" ? account.account : undefined;
+
+/** Never in an account while another one already has them: it would repeat it all. */
+const canKeepLetras = (letras: LetrasSetup): boolean =>
+  accountOf(letras) !== undefined && letras.elsewhere.length === 0;
 
 export function CarteraPage({ api }: { api: HostAPI }) {
   const { formatAmount } = useAmountFormatting();
@@ -42,27 +66,48 @@ export function CarteraPage({ api }: { api: HostAPI }) {
   const [setup, setSetup] = useState<Setup>();
   /** Undefined until the user searches. */
   const [books, setBooks] = useState<Books>();
+  const [letras, setLetras] = useState<LetrasSetup>();
+  const [letrasMovements, setLetrasMovements] = useState<LetrasMovement[]>([]);
+  /** The list of accounts. It starts open only when one is still to be chosen. */
+  const [showAccounts, setShowAccounts] = useState<boolean>();
   const [reading, setReading] = useState(false);
   const [progress, setProgress] = useState<{ current: number; total: number }>();
   const [problem, setProblem] = useState<{ title: string; detail: string }>();
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [kinds, setKinds] = useState<Readonly<Record<string, Kind>>>({});
   const [typed, setTyped] = useState<Readonly<Record<string, Typed>>>({});
+  /** The number of Letras given back the user typed, by movement. */
+  const [typedLetras, setTypedLetras] = useState<Readonly<Record<string, string>>>({});
 
   const read = useCallback(
     async (withMovements: boolean) => {
       setReading(true);
       try {
-        const nextSetup = await readSetup(api);
-        const next = withMovements ? await readBooks(api, nextSetup) : undefined;
+        const nextLetras = await readLetrasSetup(api);
+        const nextSetup = await readSetup(api, accountOf(nextLetras)?.id);
+        const [next, letrasBank] = withMovements
+          ? await Promise.all([readBooks(api, nextSetup), readBankActivities(api)])
+          : [undefined, []];
+        const foundLetras = buildLetras(letrasBank, nextLetras.letrasActivities);
+        setLetras(nextLetras);
+        setLetrasMovements(foundLetras);
         setSetup(nextSetup);
         setBooks(next);
+        const missing =
+          !canKeepLetras(nextLetras) ||
+          nextSetup.portfolios.some(
+            ({ id }) => !nextSetup.links[id] && !nextSetup.hidden.includes(id),
+          );
+        setShowAccounts((previous) => previous ?? missing);
         setKinds({});
         // What needs something typed or chosen is ticked when the user does it.
         const found = next
           ? buildMovements(next.bank, nextSetup.portfolios, next.activities, nextSetup.links)
           : [];
-        setSelected(new Set(found.filter(isReady).map(({ id }) => id)));
+        const readyLetras = canKeepLetras(nextLetras)
+          ? foundLetras.filter((one) => one.status !== "registered" && !one.foreignTransfer)
+          : [];
+        setSelected(new Set([...found.filter(isReady), ...readyLetras].map(({ id }) => id)));
       } catch (error) {
         setProblem({ title: "No se han podido leer los movimientos", detail: errorText(error) });
       } finally {
@@ -89,9 +134,40 @@ export function CarteraPage({ api }: { api: HostAPI }) {
   );
   const pending = movements.filter(({ status }) => status !== "done");
   const chosen = pending.filter(({ id }) => selected.has(id));
+
+  const nominalOf = useCallback(
+    (movement: LetrasMovement): Cents => {
+      const text = movement.nominalEditable ? typedLetras[movement.id] : undefined;
+      if (text === undefined) return movement.nominal;
+      return text.trim() === "" ? Number.NaN : Math.round(Number(text) * LETRA_VALUE);
+    },
+    [typedLetras],
+  );
+  const letrasAccount = letras && accountOf(letras);
+  const letrasReady = letras !== undefined && canKeepLetras(letras);
+  const pendingLetras = letrasMovements.filter(({ status }) => status !== "registered");
+  const chosenLetras = pendingLetras.filter(({ id }) => selected.has(id));
+  const oversold = useMemo(
+    () =>
+      findOversold(
+        letrasMovements,
+        letras?.letrasActivities ?? [],
+        selected,
+        (movement) => nominalOf(movement) || 0,
+      ),
+    [letrasMovements, letras, selected, nominalOf],
+  );
+  const isInvalid = (movement: LetrasMovement) =>
+    selected.has(movement.id) && !isValidNominal(nominalOf(movement), movement.amount);
+
+  const total = chosen.length + chosenLetras.length;
   const busy = reading || progress !== undefined;
   const canRegister =
-    !busy && chosen.length > 0 && chosen.every(({ id }) => drafts.get(id)?.problem === undefined);
+    !busy &&
+    total > 0 &&
+    chosen.every(({ id }) => drafts.get(id)?.problem === undefined) &&
+    (chosenLetras.length === 0 || (letrasReady && oversold.size === 0)) &&
+    !chosenLetras.some(isInvalid);
 
   function select(id: string, checked: boolean) {
     setSelected((previous) => {
@@ -125,6 +201,8 @@ export function CarteraPage({ api }: { api: HostAPI }) {
     setProblem(undefined);
     setSetup({ ...setup, links });
     setBooks(undefined);
+    setLetrasMovements([]);
+    setSelected(new Set());
     try {
       await saveLinks(api, links);
     } catch (error) {
@@ -143,21 +221,38 @@ export function CarteraPage({ api }: { api: HostAPI }) {
     }
   }
 
+  async function chooseLetras(id: string) {
+    if (busy || !id) return;
+    setProblem(undefined);
+    setTypedLetras({});
+    try {
+      await saveAccount(api, id);
+    } catch (error) {
+      setProblem({ title: "No se ha podido guardar la cuenta", detail: errorText(error) });
+      return;
+    }
+    await read(false);
+  }
+
   /** Oldest first, and stops at the first failure: the later ones build on it. */
   async function register() {
     if (!canRegister) return;
     setProblem(undefined);
+    const steps = [
+      ...chosen.map((one) => () => registerMovement(api, one, drafts.get(one.id)!)),
+      ...chosenLetras.map((one) => () => registerLetras(api, one, nominalOf(one), letrasAccount!)),
+    ];
     let done = 0;
     try {
-      for (const movement of chosen) {
-        setProgress({ current: done + 1, total: chosen.length });
-        await registerMovement(api, movement, drafts.get(movement.id)!);
+      for (const step of steps) {
+        setProgress({ current: done + 1, total });
+        await step();
         done += 1;
       }
       api.toast.success(done === 1 ? "Movimiento registrado." : `${done} movimientos registrados.`);
     } catch (error) {
       setProblem({
-        title: `Registrados ${done} de ${chosen.length}: el siguiente ha fallado`,
+        title: `Registrados ${done} de ${total}: el siguiente ha fallado`,
         detail: `${errorText(error)}. Si quedó a medias, al volver a registrarlo se termina sin repetir nada.`,
       });
     } finally {
@@ -167,7 +262,8 @@ export function CarteraPage({ api }: { api: HostAPI }) {
     }
   }
 
-  const linked = setup !== undefined && Object.keys(setup.links).length > 0;
+  const ready =
+    setup !== undefined && (Object.keys(setup.links).length > 0 || letrasAccount !== undefined);
   const shown = setup?.portfolios.filter(({ id }) => !setup.hidden.includes(id)) ?? [];
   const newest = [...pending].reverse();
   const custody = newest.filter(({ kind }) => kind === "custody");
@@ -190,19 +286,20 @@ export function CarteraPage({ api }: { api: HostAPI }) {
     <div className="space-y-4 p-6">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold">Acciones</h1>
+          <h1 className="text-xl font-semibold">Acciones y Letras</h1>
           <p className="text-sm text-muted-foreground">
-            Lleva a tus carteras los dividendos, las compras, las ventas y la custodia que pasan por
-            el banco.
+            Lleva a tus carteras lo que pasa por el banco: dividendos, compras, ventas y custodia de
+            acciones, y las Letras del Tesoro.
           </p>
         </div>
         <Button
           variant="outline"
           className="shrink-0"
-          disabled={busy || !linked}
+          disabled={busy || !ready}
           onClick={() => {
             setProblem(undefined);
             setTyped({});
+            setTypedLetras({});
             void read(true);
           }}
         >
@@ -219,7 +316,7 @@ export function CarteraPage({ api }: { api: HostAPI }) {
         </Alert>
       ) : null}
 
-      {setup?.portfolios.length === 0 ? (
+      {letras?.options.length === 0 ? (
         <Alert variant="warning">
           <AlertTitle>No encuentro ninguna cartera de valores</AlertTitle>
           <AlertDescription>
@@ -231,24 +328,54 @@ export function CarteraPage({ api }: { api: HostAPI }) {
         </Alert>
       ) : null}
 
-      {setup && linked ? (
+      {letras ? <LetrasNotice setup={letras} found={pendingLetras.length > 0} /> : null}
+
+      {setup && ready ? (
         <Card>
           <CardHeader>
             <CardTitle>Movimientos por registrar</CardTitle>
             <CardDescription>
               {!books
                 ? "Pulsa «Buscar» para ver si hay movimientos nuevos del banco."
-                : movements.length === 0
-                  ? "No hay ningún movimiento de acciones."
-                  : pending.length === 0
+                : movements.length + letrasMovements.length === 0
+                  ? "No hay ningún movimiento de acciones ni de Letras."
+                  : pending.length + pendingLetras.length === 0
                     ? "No queda ninguno: todo está vinculado con su cartera."
                     : "Las cifras son una propuesta: compruébalas con el justificante del banco."}
             </CardDescription>
           </CardHeader>
-          {pending.length > 0 ? (
+          {pending.length + pendingLetras.length > 0 ? (
             <>
               {trades.length > 0 ? (
-                <CardContent className="divide-y">{trades.map(row)}</CardContent>
+                <CardContent className="space-y-2 border-t pt-4">
+                  <h2 className="text-sm font-medium">Acciones</h2>
+                  <div className="divide-y">{trades.map(row)}</div>
+                </CardContent>
+              ) : null}
+              {pendingLetras.length > 0 ? (
+                <CardContent className="space-y-2 border-t pt-4">
+                  <h2 className="text-sm font-medium">Letras del Tesoro</h2>
+                  <div className="divide-y">
+                    {[...pendingLetras].reverse().map((movement) => (
+                      <LetrasRow
+                        key={movement.id}
+                        movement={movement}
+                        nominal={nominalOf(movement)}
+                        letrasName={letrasAccount?.name ?? "Letras del Tesoro"}
+                        typed={typedLetras[movement.id]}
+                        selected={selected.has(movement.id)}
+                        disabled={busy || !letrasReady}
+                        invalid={isInvalid(movement)}
+                        oversold={oversold.has(movement.id)}
+                        money={money}
+                        onSelect={(checked) => select(movement.id, checked)}
+                        onType={(text) =>
+                          setTypedLetras((previous) => ({ ...previous, [movement.id]: text }))
+                        }
+                      />
+                    ))}
+                  </div>
+                </CardContent>
               ) : null}
               {custody.length > 0 ? (
                 <CardContent className="space-y-2 border-t pt-4">
@@ -271,7 +398,7 @@ export function CarteraPage({ api }: { api: HostAPI }) {
                 >
                   {progress
                     ? `Registrando ${progress.current} de ${progress.total}…`
-                    : `Registrar ${chosen.length}`}
+                    : `Registrar ${total}`}
                 </Button>
               </CardFooter>
             </>
@@ -279,45 +406,80 @@ export function CarteraPage({ api }: { api: HostAPI }) {
         </Card>
       ) : null}
 
-      {setup && setup.portfolios.length > 0 ? (
+      {letras ? <LetrasSummary setup={letras} money={money} /> : null}
+
+      {setup && letras && letras.options.length > 0 ? (
         <Card>
           <CardHeader>
-            <CardTitle>Carteras y cuentas</CardTitle>
-            <CardDescription>
-              Elige en qué cuenta cobra y paga cada cartera. Las que no tengan cuenta no se miran.
-            </CardDescription>
+            <button
+              type="button"
+              className="flex w-full items-center justify-between gap-4 text-left"
+              aria-expanded={showAccounts}
+              onClick={() => setShowAccounts(!showAccounts)}
+            >
+              <CardTitle>Carteras y cuentas</CardTitle>
+              {showAccounts ? (
+                <ChevronUp className="h-4 w-4 shrink-0" />
+              ) : (
+                <ChevronDown className="h-4 w-4 shrink-0" />
+              )}
+            </button>
+            {showAccounts ? (
+              <CardDescription>
+                Elige en qué cuenta cobra y paga cada cartera de acciones, y en cuál se guardan las
+                Letras. Las carteras que no tengan cuenta no se miran.
+              </CardDescription>
+            ) : null}
           </CardHeader>
-          <CardContent className="divide-y">
-            {shown.map(({ id, name }) => (
-              <div key={id} className="flex items-center justify-between gap-4 py-3">
-                <span className="text-sm font-medium">{name}</span>
-                <div className="flex items-center gap-2">
-                  {setup.links[id] ? null : (
-                    <Button
-                      variant="ghost"
-                      size="sm"
+          {showAccounts ? (
+            <CardContent className="divide-y">
+              {shown.map(({ id, name }) => (
+                <div key={id} className="flex items-center justify-between gap-4 py-3">
+                  <span className="text-sm font-medium">{name}</span>
+                  <div className="flex items-center gap-2">
+                    {setup.links[id] ? null : (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy}
+                        aria-label={`Ocultar ${name}`}
+                        onClick={() => void hide([...setup.hidden, id])}
+                      >
+                        Ocultar
+                      </Button>
+                    )}
+                    <Choose
+                      label="Cuenta"
                       disabled={busy}
-                      aria-label={`Ocultar ${name}`}
-                      onClick={() => void hide([...setup.hidden, id])}
-                    >
-                      Ocultar
-                    </Button>
-                  )}
-                  <Choose
-                    label="Cuenta"
-                    disabled={busy}
-                    value={setup.links[id] ?? ""}
-                    options={[
-                      ["", "Sin cuenta"],
-                      ...setup.banks.map((bank): [string, string] => [bank.id, bank.name]),
-                    ]}
-                    onChange={(bankId) => void link(id, bankId)}
-                  />
+                      value={setup.links[id] ?? ""}
+                      options={[
+                        ["", "Sin cuenta"],
+                        ...setup.banks.map((bank): [string, string] => [bank.id, bank.name]),
+                      ]}
+                      onChange={(bankId) => void link(id, bankId)}
+                    />
+                  </div>
                 </div>
+              ))}
+              <div className="flex items-center justify-between gap-4 py-3">
+                <span className="text-sm font-medium">Letras del Tesoro</span>
+                <Choose
+                  label="Se guardan en"
+                  disabled={busy}
+                  value={letrasAccount?.id ?? ""}
+                  options={[
+                    ...(letrasAccount ? [] : [["", "Elige una cuenta"] as [string, string]]),
+                    // A portfolio with its bank account is one of shares.
+                    ...letras.options
+                      .filter(({ id }) => !setup.links[id])
+                      .map(({ id, name }): [string, string] => [id, name]),
+                  ]}
+                  onChange={(id) => void chooseLetras(id)}
+                />
               </div>
-            ))}
-          </CardContent>
-          {setup.hidden.length > 0 ? (
+            </CardContent>
+          ) : null}
+          {showAccounts && setup.hidden.length > 0 ? (
             <CardFooter className="flex items-center justify-between gap-4 border-t pt-4">
               <p className="text-sm text-muted-foreground">
                 {setup.hidden.length === 1

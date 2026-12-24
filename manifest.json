@@ -1,8 +1,8 @@
 {
   "id": "cartera-valores",
-  "name": "Acciones",
-  "version": "0.3.1",
-  "description": "Lleva a tus carteras los dividendos, compras, ventas y gastos de custodia de acciones que pasan por el banco",
+  "name": "Acciones y Letras",
+  "version": "0.4.0",
+  "description": "Lleva a tus carteras las acciones y las Letras del Tesoro que pasan por el banco",
   "author": "Abel Marin",
   "main": "dist/addon.js",
   "sdkVersion": "3.14.0",
@@ -19,7 +19,7 @@
         {
           "id": "cartera-valores",
           "route": "cartera-valores",
-          "label": "Acciones",
+          "label": "Acciones y Letras",
           "icon": "hand-coins",
           "order": 115
         }
@@ -39,17 +39,17 @@
     {
       "category": "accounts",
       "functions": ["getAll"],
-      "purpose": "Encontrar las carteras de valores y las cuentas del banco"
+      "purpose": "Encontrar las carteras de valores, la cuenta de las Letras y las cuentas del banco"
     },
     {
       "category": "activities",
       "functions": ["search", "create", "update", "linkTransfer"],
-      "purpose": "Buscar los dividendos, compras, ventas y gastos de custodia del banco, crear la operación en la cartera y convertir en traspaso vinculado el movimiento del banco"
+      "purpose": "Buscar los movimientos de acciones y de Letras del banco y lo ya registrado, crear la operación en su cartera y convertir en traspaso vinculado el movimiento del banco"
     }
   ],
   "network": {
     "allowedHosts": []
   },
-  "keywords": ["wealthfolio", "addon", "acciones", "dividendos", "custodia", "bbva", "abanca", "uptevia"],
+  "keywords": ["wealthfolio", "addon", "acciones", "letras", "tesoro", "dividendos", "custodia", "bbva", "abanca", "uptevia"],
   "license": "MIT"
 }

@@ -10,6 +10,7 @@ import {
   vatOf,
   type Cents,
 } from "./tariff";
+import { fromCents, isLinked, readMarker, time, toCents } from "./wealthfolio";
 
 export type { Cents };
 
@@ -51,16 +52,6 @@ const SAME_OPERATION = 7 * DAY;
 /** Who gets a dividend is settled a few days before it is paid. */
 const RECENT_TRADE = 10 * DAY;
 
-export function toCents(value: string | number | null | undefined): Cents {
-  const cents = Math.round(Number(value ?? 0) * 100);
-  return Number.isFinite(cents) ? Math.abs(cents) : 0;
-}
-
-/** Plain decimal text for the API: 499250 → "4992.5". */
-export const fromCents = (cents: Cents): string => String(cents / 100);
-
-const time = (activity: ActivityDetails) => new Date(activity.date).getTime();
-
 const only = <T>(matches: T[]): T | undefined => (matches.length === 1 ? matches[0] : undefined);
 
 /** Banks cut long names short, but not to less than this. */
@@ -87,30 +78,6 @@ export function assetsOf(portfolio: ActivityDetails[]): Asset[] {
     assets.set(assetId, { id: assetId, symbol: assetSymbol, name: assetName || assetSymbol });
   }
   return [...assets.values()];
-}
-
-function readMetadata(activity: ActivityDetails): Record<string, unknown> {
-  const raw: unknown = activity.metadata;
-  if (typeof raw !== "string") return (raw ?? {}) as Record<string, unknown>;
-  try {
-    return JSON.parse(raw) as Record<string, unknown>;
-  } catch {
-    return {};
-  }
-}
-
-function readMarker(activity: ActivityDetails): { movement: string; role: LegRole } | undefined {
-  const marker = readMetadata(activity)[MARKER] as
-    { movement?: string; role?: LegRole } | undefined;
-  return marker?.movement && marker.role
-    ? { movement: marker.movement, role: marker.role }
-    : undefined;
-}
-
-/** Linking writes this on both sides; unlinking turns it into true. */
-function isLinked(activity: ActivityDetails): boolean {
-  const flow = readMetadata(activity).flow as { is_external?: boolean } | undefined;
-  return activity.activityType.startsWith("TRANSFER_") && flow?.is_external === false;
 }
 
 const TRADE_TYPE = { dividend: "DIVIDEND", purchase: "BUY", sale: "SELL", custody: "FEE" } as const;
@@ -177,7 +144,7 @@ export function buildMovements(
   const legs = new Map<string, Movement["saved"]>();
   const byHand: ActivityDetails[] = [];
   for (const activity of activities) {
-    const marker = readMarker(activity);
+    const marker = readMarker<LegRole>(activity, MARKER);
     if (marker)
       legs.set(marker.movement, { ...legs.get(marker.movement), [marker.role]: activity });
     else byHand.push(activity);

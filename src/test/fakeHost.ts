@@ -1,5 +1,5 @@
 import type { Account, ActivityDetails } from "@wealthfolio/addon-sdk";
-import type { PortfolioHost } from "../lib/host";
+import type { Host } from "../lib/wealthfolio";
 import type { Links } from "../lib/movements";
 
 /**
@@ -28,6 +28,8 @@ export const PORTFOLIO = account("cartera", "Cartera BBVA", "SECURITIES");
 export const BANK = account("banco", "Cuenta corriente", "CASH");
 export const UPTEVIA = account("uptevia", "Uptevia", "SECURITIES");
 export const OLD = account("antigua", "Cartera ABANCA", "SECURITIES", { isActive: false });
+
+export const LETRAS = account("letras", "Letras del Tesoro", "SECURITIES");
 
 export const ASSETS = {
   bbva: {
@@ -83,7 +85,7 @@ const parse = (metadata: unknown): Record<string, unknown> =>
 
 const cents = (value: unknown) => Math.round(Number(value ?? 0) * 100);
 
-export class FakeHost implements PortfolioHost {
+export class FakeHost implements Host {
   stored: Stored[];
   calls: string[] = [];
   /** Throws on the n-th write (1 = the first one). */
@@ -114,14 +116,14 @@ export class FakeHost implements PortfolioHost {
 
   private saved = new Map<string, string>();
 
-  storage: PortfolioHost["storage"] = {
+  storage: Host["storage"] = {
     get: async (key) => this.saved.get(key) ?? null,
     set: async (key, value) => void this.saved.set(key, value),
   };
 
-  accounts: PortfolioHost["accounts"] = { getAll: async () => this.accountList };
+  accounts: Host["accounts"] = { getAll: async () => this.accountList };
 
-  activities: PortfolioHost["activities"] = {
+  activities: Host["activities"] = {
     search: async (page, pageSize, filters, keyword) => {
       const types = filters.activityTypes as string[] | undefined;
       const accountIds = filters.accountIds as string[] | undefined;
@@ -149,7 +151,12 @@ export class FakeHost implements PortfolioHost {
       if (input.activityType === "FEE" && (input.asset || input.fee || input.tax))
         throw new Error("A commission of its own is only an amount");
       const isTrade = ["BUY", "SELL", "DIVIDEND"].includes(input.activityType);
-      const known = this.stored.find(({ assetId }) => assetId && assetId === input.asset?.id);
+      const { id: wantedId, symbol } = input.asset ?? {};
+      // With a symbol, Wealthfolio creates the asset if it does not exist.
+      const known =
+        symbol && !wantedId
+          ? { assetId: `activo-${symbol}`, assetSymbol: symbol, assetName: symbol }
+          : this.stored.find(({ assetId }) => assetId && assetId === wantedId);
       if (isTrade && !known)
         throw new Error("Asset-backed activities need either asset_id or symbol");
 
@@ -193,6 +200,7 @@ export class FakeHost implements PortfolioHost {
         tax: input.tax == null ? null : String(input.tax),
         currency: input.currency,
         description: input.description,
+        comment: input.comment,
         assetId: known?.assetId ?? "",
         assetSymbol: known?.assetSymbol ?? "",
         assetName: known?.assetName,
@@ -242,6 +250,24 @@ export class FakeHost implements PortfolioHost {
       return pair as never;
     },
   };
+
+  /** Units held in an account after each purchase, sale or redemption. */
+  heldSteps(owner: Account): number[] {
+    let held = 0;
+    return this.stored
+      .filter(({ accountId }) => accountId === owner.id)
+      .filter(({ activityType }) => ["BUY", "SELL"].includes(activityType))
+      .sort((a, b) => a.date.localeCompare(b.date) || a.order - b.order)
+      .map(({ activityType, quantity }) => {
+        held += (activityType === "BUY" ? 1 : -1) * Number(quantity);
+        return held;
+      });
+  }
+
+  sum(type: string, field: "amount" | "fee" = "amount"): number {
+    const found = this.stored.filter(({ activityType }) => activityType === type);
+    return found.reduce((total, one) => total + cents(one[field]), 0) / 100;
+  }
 
   /** Cash of the portfolio after each activity, in cents, in Wealthfolio's order. */
   cashSteps(portfolio = PORTFOLIO): number[] {

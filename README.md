@@ -1,12 +1,13 @@
-# Acciones para Wealthfolio
+# Acciones y Letras para Wealthfolio
 
 Lleva a tus carteras de [Wealthfolio](https://wealthfolio.app) los dividendos, las compras, las ventas
-y los gastos de custodia de acciones que pasan por el banco, a partir de sus movimientos.
+y los gastos de custodia de acciones, y las Letras del Tesoro, a partir de los movimientos del banco.
 
 ## Qué hace
 
-Al pulsar **Buscar** lee los movimientos de las cuentas de tus carteras y enseña los de acciones que todavía no están
-vinculados con una cartera. Nada se guarda hasta que pulsas **Registrar**.
+Al pulsar **Buscar** lee los movimientos del banco y enseña los de acciones y Letras que todavía no
+están vinculados con una cartera. Nada se guarda hasta que pulsas **Registrar**, que vale para todos los
+marcados.
 
 | Movimiento del banco | Lo que crea en la cartera          | Lo que escribes tú                         |
 | -------------------- | ---------------------------------- | ------------------------------------------ |
@@ -14,6 +15,9 @@ vinculados con una cartera. Nada se guarda hasta que pulsas **Registrar**.
 | Compra               | Transferencia entrante y compra    | Las acciones, si el banco no las dice      |
 | Venta                | Venta y transferencia saliente     | Acciones y precio, si el banco no los dice |
 | Gastos de custodia   | Transferencia entrante y comisión  | Nada                                       |
+| Compra de Letras     | Transferencia entrante y compra    | Nada                                       |
+| Intereses de Letras  | Interés y transferencia saliente   | Nada                                       |
+| Devolución de Letras | Venta, interés y transferencia     | Nada, salvo corregir cuántas son           |
 
 El movimiento del banco pasa a ser una transferencia vinculada con la de la cartera.
 
@@ -25,7 +29,10 @@ El movimiento del banco pasa a ser una transferencia vinculada con la de la cart
 - **Uptevia y otros registradores:** cualquier ingreso cuyo ordenante se llame igual que una de tus
   carteras. Puede ser un dividendo o una venta: lo eliges tú, y no sale marcado.
 
-Los textos de cada banco están en `src/lib/banks.ts`.
+- **Letras del Tesoro:** los que BBVA recibe del Banco de España o le envía («BANCO DE ESPAÑA …»), en
+  cualquier cuenta.
+
+Los textos de cada banco están en `src/lib/banks.ts`, y los de las Letras, en `src/letras/movements.ts`.
 
 ## Carteras y cuentas
 
@@ -41,7 +48,28 @@ Sirve cualquier cartera de tipo Valores, en EUR y con modo de seguimiento Transa
 desactivada. La empresa tiene que constar ya en alguna: la primera compra de una empresa nueva se
 registra a mano.
 
-## De dónde salen las cifras
+La lista es un desplegable: sale abierta solo si falta elegir alguna cuenta.
+
+## Letras del Tesoro
+
+En **Carteras y cuentas** se elige dónde se guardan. La primera vez se propone sola la cuenta que ya las
+tiene, también si las registró el add-on separado «Letras del Tesoro», y se recuerda aunque le cambies el
+nombre. Esa cuenta deja de salir como cartera de acciones. Si ya hay Letras registradas en otra, avisa y no
+deja registrar para no repetirlas.
+
+Todas van al activo `LETRAS`: 1 título es 1 Letra, a su valor nominal de 1.000 €. Si un ingreso está cerca
+de un múltiplo de 1.000 € se toma como devolución, y si no, todo son intereses; se puede corregir. La
+comisión del Banco de España es el 0,15 % de lo que envía al renovar o vencer, entre 0,90 € y 200 €. Lo que
+sobra de una compra nueva llega sin comisión. No hay retención.
+
+Las reglas están en `src/letras/` y son las del add-on separado, que ya no hace falta tener instalado.
+
+## Cuidado al borrar
+
+Wealthfolio borra las dos partes de una transferencia vinculada: si borras la de la cartera, **también se
+borra el movimiento del banco**. Para deshacer un registro, primero «Desvincular transferencia».
+
+## De dónde salen las cifras de las acciones
 
 Muchas veces el banco solo dice el importe final. El resto se deduce con estas tarifas, y se puede
 corregir antes de registrar:
@@ -68,11 +96,11 @@ cuenta de valores.
 
 ## Permisos
 
-- **Cuentas** (`getAll`): encontrar las carteras y las cuentas del banco.
+- **Cuentas** (`getAll`): encontrar las carteras, la cuenta de las Letras y las cuentas del banco.
 - **Movimientos** (`search`, `create`, `update`, `linkTransfer`): buscar los del banco, crear la
   operación y vincular la transferencia.
 
-El vínculo de cada cartera con su cuenta se guarda en el propio add-on. No se conecta a internet. Necesita Wealthfolio 3.14.0 o posterior.
+El vínculo de cada cartera con su cuenta, y la cuenta de las Letras, se guardan en el propio add-on. No se conecta a internet. Necesita Wealthfolio 3.14.0 o posterior.
 
 ## Desarrollo
 

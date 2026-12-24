@@ -66,14 +66,3 @@ export function doubtText(doubt: Doubt, movement: Movement): string {
       return "Hubo cambios en estas acciones pocos días antes: comprueba cuántas cobraron.";
   }
 }
-
-/** The error's message, without its final full stop. */
-export function errorText(error: unknown): string {
-  const text =
-    error instanceof Error
-      ? error.message
-      : typeof error === "string"
-        ? error
-        : JSON.stringify(error);
-  return text.trim().replace(/\.$/, "");
-}
