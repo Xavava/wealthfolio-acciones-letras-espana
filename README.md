@@ -1,7 +1,40 @@
-# Acciones y Letras para Wealthfolio
+# Acciones y Letras del Tesoro (España) para Wealthfolio
 
-Lleva a tus carteras de [Wealthfolio](https://wealthfolio.app) los dividendos, las compras, las ventas
-y los gastos de custodia de acciones, y las Letras del Tesoro, a partir de los movimientos del banco.
+> **In English:** a [Wealthfolio](https://wealthfolio.app) add-on that takes share dividends, purchases,
+> sales and custody fees, and Spanish Treasury bills (_Letras del Tesoro_), from the bank's transactions
+> to their own securities accounts. It is only useful with the texts of BBVA, ABANCA and Uptevia and
+> Spanish taxes, so the interface is only in Spanish.
+
+Add-on de [Wealthfolio](https://wealthfolio.app) que lleva a tus carteras los dividendos, las compras, las
+ventas y los gastos de custodia de acciones, y las Letras del Tesoro de España, a partir de los
+movimientos del banco.
+
+Hecho para Wealthfolio 3.14.0 o superior y para cuentas en euros. No usa la red.
+
+> **Alcance.** Está hecho para acciones con BBVA, ABANCA o Uptevia, y para Letras compradas con cuenta
+> directa en el Banco de España y cobradas en BBVA. No está previsto adaptarlo a otros bancos, países ni
+> productos. Los avisos de errores son útiles; si necesitas una adaptación, puedes hacer tu propia copia
+> (fork): la licencia MIT lo permite.
+
+Es un proyecto personal, sin relación con Wealthfolio, los bancos que nombra, el Banco de España ni el
+Tesoro Público. Las cifras que propone son orientativas: compruébalas con el justificante antes de
+registrarlas o de usarlas en la Renta.
+
+## Instalación
+
+1. Guarda una copia de seguridad de Wealthfolio.
+2. Descarga `wealthfolio-acciones-letras-addon-0.4.0.zip` de la página _Releases_.
+3. En Wealthfolio, ve a **Ajustes → Complementos**, pulsa **Instalar desde archivo** y elige el zip.
+4. Ábrelo y elige tus cuentas en «Carteras y cuentas».
+
+### Si vienes de «Letras del Tesoro»
+
+Sustituye al add-on [Letras del Tesoro](https://github.com/Xavava/wealthfolio-letras-tesoro-espana), que ya no se actualiza.
+Instala este, ábrelo, comprueba que en «Carteras y cuentas» sale tu cuenta de las Letras y quita el
+antiguo. Lo ya registrado se reconoce y no se repite.
+
+No trae el contador de Letras ni «Corregir» las comisiones. Si registraste algo con una versión anterior
+a la 0.3.0 y el antiguo te ofrece corregirlo, hazlo antes de quitarlo.
 
 ## Qué hace
 
@@ -28,9 +61,8 @@ El movimiento del banco pasa a ser una transferencia vinculada con la de la cart
   «VENTA …». Su custodia no se reconoce.
 - **Uptevia y otros registradores:** cualquier ingreso cuyo ordenante se llame igual que una de tus
   carteras. Puede ser un dividendo o una venta: lo eliges tú, y no sale marcado.
-
-- **Letras del Tesoro:** los que BBVA recibe del Banco de España o le envía («BANCO DE ESPAÑA …»), en
-  cualquier cuenta.
+- **Letras del Tesoro:** los pagos al Banco de España y los suyos («BANCO DE ESPAÑA …»), como los escribe
+  BBVA, en cualquier cuenta.
 
 Los textos de cada banco están en `src/lib/banks.ts`, y los de las Letras, en `src/letras/movements.ts`.
 
@@ -62,7 +94,7 @@ de un múltiplo de 1.000 € se toma como devolución, y si no, todo son interes
 comisión del Banco de España es el 0,15 % de lo que envía al renovar o vencer, entre 0,90 € y 200 €. Lo que
 sobra de una compra nueva llega sin comisión. No hay retención.
 
-Las reglas están en `src/letras/` y son las del add-on separado, que ya no hace falta tener instalado.
+Las reglas están en `src/letras/`.
 
 ## Cuidado al borrar
 
@@ -112,4 +144,4 @@ pnpm bundle   # crea el zip en dist/
 
 ## Licencia
 
-MIT
+[MIT](LICENSE)

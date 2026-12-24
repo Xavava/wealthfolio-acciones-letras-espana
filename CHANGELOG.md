@@ -6,6 +6,7 @@
   separado, que ya no hace falta. Un solo «Buscar» y un solo «Registrar» para todo.
 - Encuentra solo la cuenta donde ya están las Letras. Lo registrado se reconoce y no se repite.
 - «Carteras y cuentas» es un desplegable, abierto solo si falta elegir alguna cuenta.
+- No trae el contador de Letras ni «Corregir» las comisiones, que tenía el add-on separado.
 - Sin permisos nuevos.
 
 ## [0.3.1] - 2026-12-24
