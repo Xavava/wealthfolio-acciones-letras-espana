@@ -13,14 +13,22 @@ import {
   CardTitle,
   useAmountFormatting,
 } from "@wealthfolio/ui";
+import { Choose } from "../components/Choose";
 import { MovementRow } from "../components/MovementRow";
+import type { Kind } from "../lib/banks";
 import { errorText } from "../lib/describe";
-import { readBooks, registerMovement, type Books } from "../lib/host";
+import {
+  readBooks,
+  readSetup,
+  registerMovement,
+  saveLinks,
+  type Books,
+  type Setup,
+} from "../lib/host";
 import {
   buildMovements,
   isReady,
   resolveDrafts,
-  type Choice,
   type Movement,
   type Typed,
 } from "../lib/movements";
@@ -30,23 +38,29 @@ export function CarteraPage({ api }: { api: HostAPI }) {
   const { formatAmount } = useAmountFormatting();
   const money = useCallback((value: Cents) => formatAmount(value / 100, "EUR"), [formatAmount]);
 
-  const [loaded, setLoaded] = useState<Books>();
+  const [setup, setSetup] = useState<Setup>();
+  /** Undefined until the user searches. */
+  const [books, setBooks] = useState<Books>();
   const [reading, setReading] = useState(false);
   const [progress, setProgress] = useState<{ current: number; total: number }>();
   const [problem, setProblem] = useState<{ title: string; detail: string }>();
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
-  const [choices, setChoices] = useState<Readonly<Record<string, Choice>>>({});
+  const [kinds, setKinds] = useState<Readonly<Record<string, Kind>>>({});
   const [typed, setTyped] = useState<Readonly<Record<string, Typed>>>({});
 
   const read = useCallback(
     async (withMovements: boolean) => {
       setReading(true);
       try {
-        const next = await readBooks(api, withMovements);
-        setLoaded(next);
-        setChoices({});
+        const nextSetup = await readSetup(api);
+        const next = withMovements ? await readBooks(api, nextSetup) : undefined;
+        setSetup(nextSetup);
+        setBooks(next);
+        setKinds({});
         // What needs something typed or chosen is ticked when the user does it.
-        const found = buildMovements(next.bank ?? [], next.portfolios, next.activities);
+        const found = next
+          ? buildMovements(next.bank, nextSetup.portfolios, next.activities, nextSetup.links)
+          : [];
         setSelected(new Set(found.filter(isReady).map(({ id }) => id)));
       } catch (error) {
         setProblem({ title: "No se han podido leer los movimientos", detail: errorText(error) });
@@ -63,14 +77,14 @@ export function CarteraPage({ api }: { api: HostAPI }) {
 
   const movements = useMemo(
     () =>
-      loaded
-        ? buildMovements(loaded.bank ?? [], loaded.portfolios, loaded.activities, choices)
+      setup && books
+        ? buildMovements(books.bank, setup.portfolios, books.activities, setup.links, kinds)
         : [],
-    [loaded, choices],
+    [setup, books, kinds],
   );
   const drafts = useMemo(
-    () => resolveDrafts(movements, loaded?.activities ?? [], typed, selected),
-    [loaded, movements, typed, selected],
+    () => resolveDrafts(movements, books?.activities ?? [], typed, selected),
+    [books, movements, typed, selected],
   );
   const pending = movements.filter(({ status }) => status !== "done");
   const chosen = pending.filter(({ id }) => selected.has(id));
@@ -95,11 +109,26 @@ export function CarteraPage({ api }: { api: HostAPI }) {
     if (!movement.alreadyThere && !movement.unlinkedTransfer) select(movement.id, true);
   }
 
-  function choose(movement: Movement, choice: Choice) {
-    setChoices((previous) => ({ ...previous, [movement.id]: choice }));
+  function changeKind(movement: Movement, kind: Kind) {
+    setKinds((previous) => ({ ...previous, [movement.id]: kind }));
     // The figures typed for a dividend are not those of a sale.
-    if (choice.kind) setTyped((previous) => ({ ...previous, [movement.id]: {} }));
+    setTyped((previous) => ({ ...previous, [movement.id]: {} }));
     if (!movement.alreadyThere && !movement.unlinkedTransfer) select(movement.id, true);
+  }
+
+  /** What was found with the previous accounts is no longer valid. */
+  async function link(portfolioId: string, bankId: string) {
+    if (!setup) return;
+    const links = { ...setup.links, [portfolioId]: bankId };
+    if (!bankId) delete links[portfolioId];
+    setProblem(undefined);
+    setSetup({ ...setup, links });
+    setBooks(undefined);
+    try {
+      await saveLinks(api, links);
+    } catch (error) {
+      setProblem({ title: "No se ha podido guardar la cuenta", detail: errorText(error) });
+    }
   }
 
   /** Oldest first, and stops at the first failure: the later ones build on it. */
@@ -126,6 +155,7 @@ export function CarteraPage({ api }: { api: HostAPI }) {
     }
   }
 
+  const linked = setup !== undefined && Object.keys(setup.links).length > 0;
   const newest = [...pending].reverse();
   const custody = newest.filter(({ kind }) => kind === "custody");
   const trades = newest.filter(({ kind }) => kind !== "custody");
@@ -134,13 +164,12 @@ export function CarteraPage({ api }: { api: HostAPI }) {
       key={movement.id}
       movement={movement}
       draft={drafts.get(movement.id)!}
-      portfolios={loaded?.portfolios ?? []}
       selected={selected.has(movement.id)}
       disabled={busy}
       money={money}
       onSelect={(checked) => select(movement.id, checked)}
       onType={(field, text) => type(movement, field, text)}
-      onChoose={(choice) => choose(movement, choice)}
+      onKind={(kind) => changeKind(movement, kind)}
     />
   );
 
@@ -157,7 +186,7 @@ export function CarteraPage({ api }: { api: HostAPI }) {
         <Button
           variant="outline"
           className="shrink-0"
-          disabled={busy}
+          disabled={busy || !linked}
           onClick={() => {
             setProblem(undefined);
             setTyped({});
@@ -177,7 +206,7 @@ export function CarteraPage({ api }: { api: HostAPI }) {
         </Alert>
       ) : null}
 
-      {loaded?.portfolios.length === 0 ? (
+      {setup?.portfolios.length === 0 ? (
         <Alert variant="warning">
           <AlertTitle>No encuentro ninguna cartera de valores</AlertTitle>
           <AlertDescription>
@@ -189,18 +218,18 @@ export function CarteraPage({ api }: { api: HostAPI }) {
         </Alert>
       ) : null}
 
-      {loaded && loaded.portfolios.length > 0 ? (
+      {setup && linked ? (
         <Card>
           <CardHeader>
             <CardTitle>Movimientos por registrar</CardTitle>
             <CardDescription>
-              {!loaded.bank
+              {!books
                 ? "Pulsa «Buscar» para ver si hay movimientos nuevos del banco."
                 : movements.length === 0
                   ? "No hay ningún movimiento de acciones."
                   : pending.length === 0
                     ? "No queda ninguno: todo está vinculado con su cartera."
-                    : "Las cifras y la cartera son una propuesta: compruébalas con el justificante del banco."}
+                    : "Las cifras son una propuesta: compruébalas con el justificante del banco."}
             </CardDescription>
           </CardHeader>
           {pending.length > 0 ? (
@@ -234,6 +263,34 @@ export function CarteraPage({ api }: { api: HostAPI }) {
               </CardFooter>
             </>
           ) : null}
+        </Card>
+      ) : null}
+
+      {setup && setup.portfolios.length > 0 ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Carteras y cuentas</CardTitle>
+            <CardDescription>
+              Elige en qué cuenta cobra y paga cada cartera. Las que no tengan cuenta no se miran.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="divide-y">
+            {setup.portfolios.map(({ id, name }) => (
+              <div key={id} className="flex items-center justify-between gap-4 py-3">
+                <span className="text-sm font-medium">{name}</span>
+                <Choose
+                  label="Cuenta"
+                  disabled={busy}
+                  value={setup.links[id] ?? ""}
+                  options={[
+                    ["", "Sin cuenta"],
+                    ...setup.banks.map((bank): [string, string] => [bank.id, bank.name]),
+                  ]}
+                  onChange={(bankId) => void link(id, bankId)}
+                />
+              </div>
+            ))}
+          </CardContent>
         </Card>
       ) : null}
     </div>

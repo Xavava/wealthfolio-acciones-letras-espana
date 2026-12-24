@@ -1,20 +1,19 @@
 import { Badge, Checkbox, Input, useDateFormatting } from "@wealthfolio/ui";
 import { isOutflow } from "../lib/banks";
 import { FIELD_LABEL, KIND_LABEL, describe, doubtText, problemText } from "../lib/describe";
-import type { Account } from "@wealthfolio/addon-sdk";
-import type { Choice, Draft, Movement, Typed } from "../lib/movements";
+import { Choose } from "./Choose";
+import type { Draft, Movement, Typed } from "../lib/movements";
 import type { Cents } from "../lib/tariff";
 
 interface MovementRowProps {
   movement: Movement;
   draft: Draft;
-  portfolios: Account[];
   selected: boolean;
   disabled: boolean;
   money: (value: Cents) => string;
   onSelect: (checked: boolean) => void;
   onType: (field: keyof Typed, text: string) => void;
-  onChoose: (choice: Choice) => void;
+  onKind: (kind: Movement["kind"]) => void;
 }
 
 const KIND_VARIANT = {
@@ -24,49 +23,15 @@ const KIND_VARIANT = {
   custody: "secondary",
 } as const;
 
-/** A native list: simple and easy to use with the keyboard inside the add-on's frame. */
-function Choose({
-  label,
-  options,
-  value,
-  disabled,
-  onChange,
-}: {
-  label: string;
-  options: [value: string, text: string][];
-  value: string;
-  disabled: boolean;
-  onChange: (value: string) => void;
-}) {
-  return (
-    <label className="flex items-center gap-2 text-sm text-muted-foreground">
-      {label}
-      <select
-        className="border-input bg-background flex h-9 rounded-md border px-3 py-1 text-sm disabled:opacity-50"
-        disabled={disabled}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        {options.map(([id, text]) => (
-          <option key={id} value={id}>
-            {text}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
-
 export function MovementRow({
   movement,
   draft,
-  portfolios,
   selected,
   disabled,
   money,
   onSelect,
   onType,
-  onChoose,
+  onKind,
 }: MovementRowProps) {
   const { formatDate } = useDateFormatting();
   const { kind, asset, portfolio, payer } = movement;
@@ -74,7 +39,6 @@ export function MovementRow({
   const name = asset?.name ?? movement.company;
   const editable = asset !== undefined && movement.saved.trade === undefined;
   const custody = kind === "custody";
-  const movable = (custody || asset !== undefined) && movement.status === "pending";
 
   const warnings: string[] = [];
   if (movement.status === "partial")
@@ -107,34 +71,20 @@ export function MovementRow({
           <span className="text-sm font-medium">{name}</span>
           <span className="text-sm text-muted-foreground">
             {date} · {movement.activity.accountName}
+            {portfolio ? ` → ${portfolio.name}` : ""}
           </span>
         </div>
-        {movable && (payer || portfolios.length > 1) ? (
-          <div className="flex flex-wrap items-center gap-4">
-            {payer ? (
-              <Choose
-                label="Es"
-                disabled={disabled}
-                value={kind}
-                options={[
-                  ["dividend", "Un dividendo"],
-                  ["sale", "Una venta"],
-                ]}
-                onChange={(value) => onChoose({ kind: value as Movement["kind"] })}
-              />
-            ) : (
-              <Choose
-                label="Cartera"
-                disabled={disabled}
-                value={portfolio?.id ?? ""}
-                options={[
-                  ...(portfolio ? [] : [["", "Elige una"] as [string, string]]),
-                  ...portfolios.map(({ id, name }): [string, string] => [id, name]),
-                ]}
-                onChange={(portfolioId) => onChoose({ portfolioId })}
-              />
-            )}
-          </div>
+        {payer && editable ? (
+          <Choose
+            label="Es"
+            disabled={disabled}
+            value={kind}
+            options={[
+              ["dividend", "Un dividendo"],
+              ["sale", "Una venta"],
+            ]}
+            onChange={(value) => onKind(value as Movement["kind"])}
+          />
         ) : null}
         {editable && kind !== "custody" ? (
           <div className="flex flex-wrap items-center gap-4">

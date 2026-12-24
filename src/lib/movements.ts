@@ -32,7 +32,7 @@ export interface Movement extends Found {
   amount: Cents;
   /** Undefined when no portfolio has ever had that company. */
   asset?: Asset;
-  /** Where it goes; undefined when the user has to choose. */
+  /** Where it goes; undefined when several share the account and the text does not tell. */
   portfolio?: Account;
   /** Text added to tell apart identical movements on the same day ("", " (2)"…). */
   suffix: string;
@@ -159,21 +159,20 @@ const eventsUntil = (events: ShareEvent[], accountId: string, assetId: string, a
 const sharesAfter = (events: ShareEvent[]) =>
   events.reduce((sum, { change, ratio }) => sum * ratio + change, 0);
 
-/** What the user chose for a movement instead of the proposal. */
-export interface Choice {
-  portfolioId?: string;
-  kind?: Kind;
-}
+/** The bank account of each portfolio, by the portfolio's id. */
+export type Links = Readonly<Record<string, string>>;
 
 /**
- * The bank movements of shares, oldest first, with what the portfolios already
- * have for each one. A linked movement is done, whoever linked it.
+ * The bank movements of shares in the linked accounts, oldest first, with what the
+ * portfolios already have for each one. A linked movement is done, whoever linked it.
  */
 export function buildMovements(
   bankActivities: ActivityDetails[],
   portfolios: Account[],
   activities: ActivityDetails[],
-  choices: Readonly<Record<string, Choice>> = {},
+  links: Links,
+  /** What the user says a payment is, by movement. */
+  kinds: Readonly<Record<string, Kind>> = {},
 ): Movement[] {
   const legs = new Map<string, Movement["saved"]>();
   const byHand: ActivityDetails[] = [];
@@ -186,29 +185,13 @@ export function buildMovements(
 
   const assets = assetsOf(activities);
   const events = shareEvents(activities);
-  const names = portfolios.map(({ name }) => name);
-
-  /** Where these shares are kept, when there is only one answer. */
-  function propose({ kind, bank, payer }: Found, asset: Asset | undefined, at: number) {
-    if (payer) return only(portfolios.filter(({ name }) => name === bank));
-    const named = portfolios.filter(({ name }) =>
-      ` ${plainName(name)} `.includes(` ${plainName(bank)} `),
-    );
-    const holding = portfolios.filter(({ id, isActive }) => {
-      const before = eventsUntil(events, id, asset?.id ?? "", at);
-      // A purchase may go where the share was before, if the account is still in use.
-      return kind === "purchase" ? isActive && before.length > 0 : sharesAfter(before) > 0;
-    });
-    const both = only(named.filter((account) => holding.includes(account)));
-    return kind === "purchase"
-      ? (only(named) ?? both ?? (named.length === 0 ? only(holding) : undefined))
-      : (both ?? only(holding) ?? only(named));
-  }
-
   const repeated = new Map<string, number>();
   const movements: Movement[] = [];
   const sorted = [...bankActivities].sort((a, b) => time(a) - time(b) || a.id.localeCompare(b.id));
   for (const activity of sorted) {
+    const linked = portfolios.filter(({ id }) => links[id] === activity.accountId);
+    if (linked.length === 0) continue;
+    const names = linked.map(({ name }) => name);
     // The bank's text is in the description since Wealthfolio 3.14.0; before, in the note.
     const read =
       classify(activity.activityType, activity.description, names) ??
@@ -218,12 +201,8 @@ export function buildMovements(
 
     const saved = legs.get(activity.id) ?? {};
     const savedKind = KINDS.find((kind) => TRADE_TYPE[kind] === saved.trade?.activityType);
-    const choice = choices[activity.id] ?? {};
-    const found = {
-      ...read,
-      kind: savedKind ?? (read.payer ? choice.kind : undefined) ?? read.kind,
-    };
-    const { kind, company } = found;
+    const kind = savedKind ?? (read.payer ? kinds[activity.id] : undefined) ?? read.kind;
+    const { company, bank } = read;
     const at = time(activity);
     // Wealthfolio refuses two equal activities on the same UTC day, whatever their time.
     const key = [new Date(at).toISOString().slice(0, 10), kind, company, amount].join();
@@ -231,11 +210,13 @@ export function buildMovements(
     repeated.set(key, position);
 
     // What is half done stays in the portfolio where it began.
-    const portfolioId = (saved.trade ?? saved.transfer)?.accountId ?? choice.portfolioId;
+    const savedIn = (saved.trade ?? saved.transfer)?.accountId;
+    // When several share the account, the text tells which one it is.
+    const portfolio =
+      portfolios.find(({ id }) => id === savedIn) ??
+      (read.payer ? undefined : only(linked)) ??
+      only(linked.filter(({ name }) => ` ${plainName(name)} `.includes(` ${plainName(bank)} `)));
     let asset = read.payer || kind === "custody" ? undefined : findAsset(company, assets);
-    const portfolio = portfolioId
-      ? portfolios.find(({ id }) => id === portfolioId)
-      : propose(found, asset, at);
     if (read.payer && portfolio) {
       const kept = assets.filter(
         ({ id }) => sharesAfter(eventsUntil(events, portfolio.id, id, at)) > 0,
@@ -245,17 +226,18 @@ export function buildMovements(
 
     const started = saved.transfer !== undefined || saved.trade !== undefined;
     const complete = !started || (saved.transfer !== undefined && saved.trade !== undefined);
-    const linked = isLinked(activity);
+    const isDone = isLinked(activity) && complete;
     movements.push({
-      ...found,
+      ...read,
+      kind,
       id: activity.id,
       activity,
       amount,
       asset,
       portfolio,
       suffix: position > 1 ? ` (${position})` : "",
-      status: linked && complete ? "done" : started ? "partial" : "pending",
-      unlinkedTransfer: !started && !linked && activity.activityType.startsWith("TRANSFER_"),
+      status: isDone ? "done" : started ? "partial" : "pending",
+      unlinkedTransfer: !started && !isDone && activity.activityType.startsWith("TRANSFER_"),
       alreadyThere:
         !started &&
         byHand.some(

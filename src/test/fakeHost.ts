@@ -1,5 +1,6 @@
 import type { Account, ActivityDetails } from "@wealthfolio/addon-sdk";
 import type { PortfolioHost } from "../lib/host";
+import type { Links } from "../lib/movements";
 
 /**
  * A stand-in for Wealthfolio 3.14.1 that keeps activities in memory and applies
@@ -93,7 +94,9 @@ export class FakeHost implements PortfolioHost {
   constructor(
     activities: ActivityDetails[],
     public accountList: Account[] = [BANK, PORTFOLIO],
+    links: Links = { [PORTFOLIO.id]: BANK.id },
   ) {
+    this.saved.set("links", JSON.stringify(links));
     this.stored = structuredClone(activities).map((one) => ({ ...one, order: this.next++ }));
   }
 
@@ -108,6 +111,13 @@ export class FakeHost implements PortfolioHost {
     if (!found) throw new Error(`Activity not found: ${id}`);
     return found;
   }
+
+  private saved = new Map<string, string>();
+
+  storage: PortfolioHost["storage"] = {
+    get: async (key) => this.saved.get(key) ?? null,
+    set: async (key, value) => void this.saved.set(key, value),
+  };
 
   accounts: PortfolioHost["accounts"] = { getAll: async () => this.accountList };
 

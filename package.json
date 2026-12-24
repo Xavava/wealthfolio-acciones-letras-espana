@@ -1,6 +1,6 @@
 {
   "name": "wealthfolio-cartera-valores-addon",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Lleva a tus carteras los dividendos, compras, ventas y gastos de custodia de acciones que pasan por el banco",
   "license": "MIT",

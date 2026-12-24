@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.0] - 2026-12-24
+
+- Cada cartera se vincula una vez con su cuenta del banco, y ya no hay que elegir la cartera en cada
+  movimiento. Solo se miran las cuentas vinculadas.
+
 ## [0.2.0] - 2026-12-24
 
 - Sirve para todas las carteras de valores, no solo la de BBVA: propone una en cada movimiento y se

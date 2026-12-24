@@ -5,7 +5,7 @@ y los gastos de custodia de acciones que pasan por el banco, a partir de sus mov
 
 ## Qué hace
 
-Al pulsar **Buscar** lee los movimientos de tus cuentas y enseña los de acciones que todavía no están
+Al pulsar **Buscar** lee los movimientos de las cuentas de tus carteras y enseña los de acciones que todavía no están
 vinculados con una cartera. Nada se guarda hasta que pulsas **Registrar**.
 
 | Movimiento del banco | Lo que crea en la cartera          | Lo que escribes tú                         |
@@ -27,14 +27,18 @@ El movimiento del banco pasa a ser una transferencia vinculada con la de la cart
 
 Los textos de cada banco están en `src/lib/banks.ts`.
 
-## A qué cartera va
+## Carteras y cuentas
 
-Propone la que tenía esas acciones en esa fecha. Si son varias, o es una compra, la que lleva el nombre
-del banco. Se puede cambiar en cada movimiento, y si no está claro te pide elegirla.
+La primera vez, elige en **Carteras y cuentas** en qué cuenta cobra y paga cada cartera. El add-on solo
+mira esas cuentas, y lleva sus movimientos a su cartera. Se puede cambiar cuando quieras; antes,
+registra lo que quede pendiente en la cuenta anterior.
 
-Sirve cualquier cuenta de tipo Valores, en EUR y con modo de seguimiento Transacciones, aunque esté
-desactivada. La empresa tiene que constar ya en alguna cartera: la primera compra de una empresa nueva
-se registra a mano.
+Varias carteras pueden compartir una cuenta. Entonces decide el texto del banco: un pago de Uptevia va a
+la cartera «Uptevia», y un movimiento de valores de BBVA, a la que lleva «BBVA» en el nombre.
+
+Sirve cualquier cartera de tipo Valores, en EUR y con modo de seguimiento Transacciones, aunque esté
+desactivada. La empresa tiene que constar ya en alguna: la primera compra de una empresa nueva se
+registra a mano.
 
 ## De dónde salen las cifras
 
@@ -67,7 +71,7 @@ cuenta de valores.
 - **Movimientos** (`search`, `create`, `update`, `linkTransfer`): buscar los del banco, crear la
   operación y vincular la transferencia.
 
-No se conecta a internet. Necesita Wealthfolio 3.14.0 o posterior.
+El vínculo de cada cartera con su cuenta se guarda en el propio add-on. No se conecta a internet. Necesita Wealthfolio 3.14.0 o posterior.
 
 ## Desarrollo
 

@@ -5,15 +5,22 @@ import {
   findPortfolios,
   fromCents,
   type Draft,
+  type Links,
   type Movement,
 } from "./movements";
 import { BANK_TYPES, KEYWORDS, isOutflow } from "./banks";
 
-/** The only five functions of Wealthfolio this add-on uses. */
+/** The only five functions of Wealthfolio this add-on uses, and its own storage. */
 export interface PortfolioHost {
   accounts: Pick<HostAPI["accounts"], "getAll">;
   activities: Pick<HostAPI["activities"], "search" | "create" | "update" | "linkTransfer">;
+  storage: Pick<HostAPI["storage"], "get" | "set">;
 }
+
+const LINKS_KEY = "links";
+
+export const saveLinks = (host: PortfolioHost, links: Links): Promise<void> =>
+  host.storage.set(LINKS_KEY, JSON.stringify(links));
 
 const PAGE_SIZE = 500;
 
@@ -30,31 +37,52 @@ async function searchAll(
   }
 }
 
-export interface Books {
+export interface Setup {
   portfolios: Account[];
-  /** Everything in the portfolios. */
-  activities: ActivityDetails[];
-  /** The bank movements that may be of shares; undefined if they were not asked for. */
-  bank?: ActivityDetails[];
+  /** The accounts a portfolio can be linked to. */
+  banks: Account[];
+  links: Links;
 }
 
-export async function readBooks(host: PortfolioHost, withMovements: boolean): Promise<Books> {
-  const accounts = await host.accounts.getAll();
+/** Links to accounts that are no longer there are left out. */
+export async function readSetup(host: PortfolioHost): Promise<Setup> {
+  const [accounts, saved] = await Promise.all([
+    host.accounts.getAll(),
+    host.storage.get(LINKS_KEY),
+  ]);
   const portfolios = findPortfolios(accounts);
-  const banks = accounts.filter(({ accountType }) => accountType !== "SECURITIES");
-  if (!withMovements || portfolios.length === 0) return { portfolios, activities: [] };
-  // With no accounts, Wealthfolio would search in all of them.
-  if (banks.length === 0) return { portfolios, activities: [], bank: [] };
+  const banks = accounts.filter(
+    ({ accountType, isArchived }) => accountType === "CASH" && !isArchived,
+  );
+  const links = Object.entries(JSON.parse(saved ?? "{}") as Links).filter(
+    ([portfolio, bank]) =>
+      portfolios.some(({ id }) => id === portfolio) && banks.some(({ id }) => id === bank),
+  );
+  return { portfolios, banks, links: Object.fromEntries(links) };
+}
 
-  const ids = (list: Account[]) => list.map(({ id }) => id);
-  const filters = { activityTypes: BANK_TYPES, accountIds: ids(banks) };
-  const keywords = [...KEYWORDS, ...portfolios.map(({ name }) => name)];
+export interface Books {
+  /** Everything in the portfolios. */
+  activities: ActivityDetails[];
+  /** The movements of the linked accounts that may be of shares. */
+  bank: ActivityDetails[];
+}
+
+export async function readBooks(host: PortfolioHost, { portfolios, links }: Setup): Promise<Books> {
+  const linked = portfolios.filter(({ id }) => links[id]);
+  // With no accounts, Wealthfolio would search in all of them.
+  if (linked.length === 0) return { activities: [], bank: [] };
+
+  const accountIds = [...new Set(linked.map(({ id }) => links[id]))];
+  const keywords = [...KEYWORDS, ...linked.map(({ name }) => name)];
   const [activities, ...found] = await Promise.all([
-    searchAll(host, { accountIds: ids(portfolios) }, ""),
-    ...keywords.map((keyword) => searchAll(host, filters, keyword)),
+    searchAll(host, { accountIds: portfolios.map(({ id }) => id) }, ""),
+    ...keywords.map((keyword) =>
+      searchAll(host, { activityTypes: BANK_TYPES, accountIds }, keyword),
+    ),
   ]);
   const bank = new Map(found.flat().map((activity) => [activity.id, activity]));
-  return { portfolios, activities, bank: [...bank.values()] };
+  return { activities, bank: [...bank.values()] };
 }
 
 /**

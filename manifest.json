@@ -1,7 +1,7 @@
 {
   "id": "cartera-valores",
   "name": "Acciones",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Lleva a tus carteras los dividendos, compras, ventas y gastos de custodia de acciones que pasan por el banco",
   "author": "Abel Marin",
   "main": "dist/addon.js",

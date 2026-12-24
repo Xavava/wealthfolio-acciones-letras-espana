@@ -10,16 +10,15 @@ import {
   bank,
   holding,
 } from "../test/fakeHost";
-import { classify } from "./banks";
+import { classify, type Kind } from "./banks";
 import { describe as sentence } from "./describe";
-import { readBooks, registerMovement } from "./host";
+import { readBooks, readSetup, registerMovement, saveLinks } from "./host";
 import {
   buildMovements,
   findAsset,
   findPortfolios,
   isReady,
   resolveDrafts,
-  type Choice,
   type Movement,
   type Typed,
 } from "./movements";
@@ -60,27 +59,24 @@ const sale = bank("venta", "DEPOSIT", "2025-06-05T08:00:00Z", "366", SALE);
 const CUSTODY = "VALORES - ADMINISTRACION DE DEPOSITOS // OTROS // 0182000000000000";
 const custody = bank("custodia", "FEE", "2025-06-30T00:00:00Z", "29.04", CUSTODY);
 
-type Choices = Record<string, Choice>;
+type Kinds = Record<string, Kind>;
 
 async function load(
   host: FakeHost,
   typed: Record<string, Typed> = {},
   selected?: string[],
-  choices: Choices = {},
+  kinds: Kinds = {},
 ) {
-  const { portfolios, activities, bank: found } = await readBooks(host, true);
-  const movements = buildMovements(found ?? [], portfolios, activities, choices);
+  const setup = await readSetup(host);
+  const { activities, bank: found } = await readBooks(host, setup);
+  const movements = buildMovements(found, setup.portfolios, activities, setup.links, kinds);
   const chosen = new Set(selected ?? movements.map(({ id }) => id));
   const drafts = resolveDrafts(movements, activities, typed, chosen);
   return { movements, drafts };
 }
 
-async function registerAll(
-  host: FakeHost,
-  typed: Record<string, Typed> = {},
-  choices: Choices = {},
-) {
-  const { movements, drafts } = await load(host, typed, undefined, choices);
+async function registerAll(host: FakeHost, typed: Record<string, Typed> = {}, kinds: Kinds = {}) {
+  const { movements, drafts } = await load(host, typed, undefined, kinds);
   for (const movement of movements.filter(({ status }) => status !== "done"))
     await registerMovement(host, movement, drafts.get(movement.id)!);
 }
@@ -396,7 +392,9 @@ group("registrar", () => {
 });
 
 group("varias carteras", () => {
-  const ALL = [BANK, PORTFOLIO, UPTEVIA, OLD];
+  const OTHER = account("banco2", "ABANCA — Corriente", "CASH");
+  const ALL = [BANK, OTHER, PORTFOLIO, UPTEVIA, OLD];
+  const LINKS = { [PORTFOLIO.id]: BANK.id, [UPTEVIA.id]: BANK.id, [OLD.id]: OTHER.id };
   const inside = (owner: { id: string; name: string }) => ({
     accountId: owner.id,
     accountName: owner.name,
@@ -406,7 +404,7 @@ group("varias carteras", () => {
   const paid = bank("pago", "DEPOSIT", "2025-05-13T10:00:00Z", "87.2", "UPTEVIA · ABONO // OTROS");
   const place = ({ portfolio }: Movement) => portfolio?.name;
 
-  it("lleva cada movimiento a la cartera que tenía esas acciones", async () => {
+  it("lleva cada movimiento a la cartera de su cuenta, y si la comparten decide el texto", async () => {
     const before = holding("o1", "BUY", "2024-01-01T10:00:00Z", 70, ASSETS.endesa, inside(OLD));
     const moved = holding(
       "o2",
@@ -416,14 +414,12 @@ group("varias carteras", () => {
       ASSETS.endesa,
       inside(OLD),
     );
-    const old = bank(
-      "viejo",
-      "DEPOSIT",
-      "2024-03-01T10:00:00Z",
-      "27.99",
-      "DIVIDENDOS 70 ENDESA (ES0130670112)",
-    );
-    const host = new FakeHost([...START, before, moved, shares, old, dividend, paid], ALL);
+    const text = "DIVIDENDOS 70 ENDESA (ES0130670112)";
+    const old = {
+      ...bank("viejo", "DEPOSIT", "2024-03-01T10:00:00Z", "27.99", text),
+      ...inside(OTHER),
+    };
+    const host = new FakeHost([...START, before, moved, shares, old, dividend, paid], ALL, LINKS);
     const { movements, drafts } = await load(host);
     expect(movements.map(place)).toEqual(["Cartera ABANCA", "Cartera BBVA", "Uptevia"]);
     expect(drafts.get("viejo")).toMatchObject({ shares: 70, price: 0.5, fee: 30, vat: 6 });
@@ -432,7 +428,7 @@ group("varias carteras", () => {
   });
 
   it("registra un pago de Uptevia con la retención francesa, o como venta", async () => {
-    const host = new FakeHost([...START, shares, paid], ALL);
+    const host = new FakeHost([...START, shares, paid], ALL, LINKS);
     expect((await load(host)).drafts.get("pago")).toMatchObject({
       price: 2,
       tax: 1280,
@@ -447,12 +443,8 @@ group("varias carteras", () => {
     });
     expect(host.cashSteps(UPTEVIA)).toEqual([8720, 0]);
 
-    const selling = new FakeHost([...START, shares, paid], ALL);
-    await registerAll(
-      selling,
-      { pago: { shares: "10", price: "8,72" } },
-      { pago: { kind: "sale" } },
-    );
+    const selling = new FakeHost([...START, shares, paid], ALL, LINKS);
+    await registerAll(selling, { pago: { shares: "10", price: "8,72" } }, { pago: "sale" });
     expect(created(selling, "SELL")[0]).toMatchObject({
       accountId: UPTEVIA.id,
       quantity: "10",
@@ -461,17 +453,43 @@ group("varias carteras", () => {
     expect((await load(selling)).movements[0].status).toBe("done");
   });
 
-  it("si puede ser más de una, pide elegirla y la respeta aunque quede a medias", async () => {
+  it("solo mira las cuentas vinculadas, y sigue a la cartera si cambia de cuenta", async () => {
+    const elsewhere = { ...paid, ...inside(OTHER) };
+    const host = new FakeHost([...START, shares, dividend, elsewhere], ALL, LINKS);
+    expect((await load(host)).movements.map(({ id }) => id)).toEqual(["div"]);
+    await saveLinks(host, { [UPTEVIA.id]: OTHER.id });
+    expect((await load(host)).movements.map(({ id }) => id)).toEqual(["pago"]);
+    await saveLinks(host, {});
+    expect((await load(host)).movements).toEqual([]);
+  });
+
+  it("olvida los vínculos con cuentas o carteras que ya no están", async () => {
+    const links = { [PORTFOLIO.id]: BANK.id, [UPTEVIA.id]: "borrada", borrada: BANK.id };
+    const setup = await readSetup(new FakeHost([], ALL, links));
+    expect(setup.links).toEqual({ [PORTFOLIO.id]: BANK.id });
+    expect(setup.banks).toEqual([BANK, OTHER]);
+  });
+
+  it("no adivina si dos carteras de la cuenta encajan, y no necesita el nombre si hay una", async () => {
     const second = account("otra", "Otra BBVA", "SECURITIES");
-    const there = holding("s", "BUY", "2025-01-01T10:00:00Z", 5, ASSETS.telefonica, inside(second));
-    const host = new FakeHost([...START, there, purchase], [BANK, PORTFOLIO, second]);
+    const both = { [PORTFOLIO.id]: BANK.id, [second.id]: BANK.id };
+    const accounts = [BANK, PORTFOLIO, second];
+    const host = new FakeHost([...START, purchase], accounts, both);
     expect((await load(host, TYPED)).drafts.get("compra")?.problem).toBe("portfolio");
+
+    const renamed = account("otra", "Mis acciones", "SECURITIES");
+    const one = new FakeHost([...START, purchase], [BANK, PORTFOLIO, renamed], { otra: BANK.id });
+    expect((await load(one, TYPED)).movements.map(place)).toEqual(["Mis acciones"]);
+  });
+
+  it("lo que quedó a medias se termina en su cartera aunque cambie el vínculo", async () => {
+    const host = new FakeHost([...START, purchase], ALL, LINKS);
     host.failOnWrite = 2;
-    const choices = { compra: { portfolioId: second.id } };
-    await expect(registerAll(host, TYPED, choices)).rejects.toThrow("fallo simulado");
+    await expect(registerAll(host, TYPED)).rejects.toThrow("fallo simulado");
+    await saveLinks(host, { [OLD.id]: BANK.id });
     await registerAll(host, TYPED);
-    expect(created(host, "BUY")[0].accountId).toBe(second.id);
-    expect(host.cashSteps(second)).toEqual([25_098, 0]);
+    expect(created(host, "BUY")[0].accountId).toBe(PORTFOLIO.id);
+    expect(host.cashSteps()).toEqual([25_098, 0]);
   });
 
   it("cuenta las acciones recibidas como dividendo", async () => {

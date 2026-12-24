@@ -38,7 +38,7 @@ export function problemText(problem: Problem, movement: Movement, held: string):
         ? `En «${movement.company}» no consta una única acción en esa fecha. Registra esta operación a mano en Wealthfolio y vincúlala.`
         : `«${movement.company}» no está en ninguna cartera. Registra esta operación a mano en Wealthfolio y vincúlala; las siguientes ya se reconocerán.`;
     case "portfolio":
-      return "Elige a qué cartera corresponde.";
+      return `Varias carteras comparten esta cuenta. Pon «${movement.bank}» en el nombre de la que corresponde, o quita la cuenta a las demás.`;
     case "shares":
       return "Escribe cuántas acciones fueron.";
     case "price":
